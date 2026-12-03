@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Painel Corsani</title>
+<meta name="theme-color" content="#102568">
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 fill=%22%23102568%22/%3E%3Cpolyline points=%226,27 6,13 16,5 26,13 26,27%22 fill=%22none%22 stroke=%22%23f9d71c%22 stroke-width=%224%22/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,600..900&family=Barlow:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<!-- Login -->
+<section id="login" class="login" hidden>
+  <div class="login-card">
+    <img src="/logo.png" alt="Corsani Materiais de Construção" class="login-logo">
+    <span class="band">Painel de caixa</span>
+    <form id="login-form" novalidate>
+      <div class="fld"><label for="l-user">Usuário</label><input id="l-user" autocomplete="username" autocapitalize="none" required></div>
+      <div class="fld"><label for="l-pass">Senha</label><input id="l-pass" type="password" autocomplete="current-password" required></div>
+      <p class="err" id="l-err" role="alert" hidden></p>
+      <button class="btn btn-y" type="submit">Entrar</button>
+    </form>
+  </div>
+</section>
+
+<!-- App -->
+<div id="app" class="app" hidden>
+  <aside class="side">
+    <div class="side-top">
+      <img src="/logo.png" alt="Corsani" class="side-logo">
+      <span class="side-tag">Painel de caixa</span>
+    </div>
+    <nav class="nav" aria-label="Principal">
+      <a href="#painel" data-view="painel"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Painel</span></a>
+      <a href="#lancamentos" data-view="lancamentos"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Lançamentos</span></a>
+      <a href="#importar" data-view="importar" class="admin-only"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v3h16v-3"/></svg><span>Importar</span></a>
+      <a href="#usuarios" data-view="usuarios" class="admin-only"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20c-.4-2-1.4-3.5-2.8-4.4"/></svg><span>Usuários</span></a>
+    </nav>
+    <div class="me">
+      <div><b id="me-name"></b><small id="me-role"></small></div>
+      <button type="button" class="linkbtn" id="btn-pass">Trocar senha</button>
+      <button type="button" class="linkbtn" id="btn-logout">Sair</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- PAINEL -->
+    <section class="view" id="v-painel" hidden>
+      <header class="vhead">
+        <div><span class="band navy">Entradas de caixa</span><h1>Painel</h1></div>
+        <div class="filters" role="group" aria-label="Período">
+          <div class="seg" id="presets">
+            <button type="button" data-p="mes">Este mês</button>
+            <button type="button" data-p="mes-1">Mês passado</button>
+            <button type="button" data-p="3m">3 meses</button>
+            <button type="button" data-p="12m">12 meses</button>
+            <button type="button" data-p="ano">Ano</button>
+          </div>
+          <div class="range">
+            <label for="f-from" class="sr">De</label><input type="date" id="f-from">
+            <span>até</span>
+            <label for="f-to" class="sr">Até</label><input type="date" id="f-to">
+          </div>
+        </div>
+      </header>
+
+      <div class="kpis" id="kpis"></div>
+
+      <div class="grid2">
+        <article class="card span2">
+          <div class="card-h"><h2 id="c-daily-t">Entradas por dia</h2><button type="button" class="linkbtn" id="toggle-table">Ver tabela</button></div>
+          <div class="chart" id="c-daily"></div>
+          <div class="tablewrap" id="t-daily" hidden></div>
+        </article>
+        <article class="card span2">
+          <div class="card-h"><h2>Total por mês</h2><span class="hint">Últimos 12 meses · em destaque, os meses do período</span></div>
+          <div class="chart" id="c-month"></div>
+        </article>
+        <article class="card">
+          <div class="card-h"><h2>Média por dia da semana</h2><span class="hint">Dias com movimento</span></div>
+          <div class="hbars" id="c-week"></div>
+        </article>
+        <article class="card">
+          <div class="card-h"><h2>Por forma de pagamento</h2></div>
+          <div class="hbars" id="c-method"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- LANÇAMENTOS -->
+    <section class="view" id="v-lancamentos" hidden>
+      <header class="vhead">
+        <div><span class="band navy">Entradas de caixa</span><h1>Lançamentos</h1></div>
+      </header>
+
+      <div class="entry-grid">
+        <form class="card entry" id="entry-form" novalidate>
+          <h2>Nova entrada</h2>
+          <div class="row2">
+            <div class="fld"><label for="e-date">Data</label><input type="date" id="e-date" required></div>
+            <div class="fld"><label for="e-amount">Valor</label><div class="money"><span>R$</span><input id="e-amount" inputmode="decimal" autocomplete="off" placeholder="0,00" required></div></div>
+          </div>
+          <fieldset class="fld"><legend>Forma de pagamento</legend><div class="chips" id="e-methods"></div></fieldset>
+          <div class="fld"><label for="e-note">Observação <small>(opcional)</small></label><input id="e-note" maxlength="300" placeholder="Ex.: fechamento do caixa 1, venda para obra do Sr. João"></div>
+          <p class="err" id="e-err" role="alert" hidden></p>
+          <button class="btn btn-y" type="submit">Lançar entrada</button>
+        </form>
+        <aside class="card today" id="today-box" aria-live="polite"></aside>
+      </div>
+
+      <div class="card">
+        <div class="list-h">
+          <div class="monthnav">
+            <button type="button" class="iconbtn" id="m-prev" aria-label="Mês anterior">‹</button>
+            <h2 id="m-label"></h2>
+            <button type="button" class="iconbtn" id="m-next" aria-label="Próximo mês">›</button>
+          </div>
+          <div class="list-tot" id="m-total"></div>
+          <a class="btn btn-ghost" id="m-export" href="#">Exportar CSV</a>
+        </div>
+        <div id="m-list"></div>
+      </div>
+    </section>
+
+    <!-- IMPORTAR -->
+    <section class="view" id="v-importar" hidden>
+      <header class="vhead"><div><span class="band navy">Administração</span><h1>Importar planilha</h1></div></header>
+      <div class="card narrow">
+        <p>Envie um arquivo <b>CSV</b> separado por ponto e vírgula, com as colunas <code>data;valor;forma;observacao</code>. Exemplo: <code>02/12/2026;9945,00;Pix;Fechamento</code>.</p>
+        <p class="muted">Formas aceitas: <span id="imp-methods"></span>. Linhas sem forma entram como "Não informado".</p>
+        <div class="fld"><label for="imp-file">Arquivo CSV</label><input type="file" id="imp-file" accept=".csv,text/csv"></div>
+        <div id="imp-preview"></div>
+        <label class="check"><input type="checkbox" id="imp-replace"> Substituir tudo o que já foi importado antes (os lançamentos feitos à mão não são apagados)</label>
+        <p class="err" id="imp-err" role="alert" hidden></p>
+        <button class="btn btn-y" id="imp-go" type="button" disabled>Importar</button>
+      </div>
+    </section>
+
+    <!-- USUÁRIOS -->
+    <section class="view" id="v-usuarios" hidden>
+      <header class="vhead"><div><span class="band navy">Administração</span><h1>Usuários</h1></div></header>
+      <div class="grid2">
+        <div class="card"><h2>Quem acessa</h2><div id="u-list"></div></div>
+        <form class="card" id="u-form" novalidate>
+          <h2>Novo usuário</h2>
+          <div class="fld"><label for="u-name">Nome</label><input id="u-name" required></div>
+          <div class="fld"><label for="u-user">Usuário (para entrar)</label><input id="u-user" autocapitalize="none" required placeholder="ex.: caixa1"></div>
+          <div class="fld"><label for="u-pass">Senha inicial</label><input id="u-pass" type="text" autocomplete="new-password" required minlength="8"></div>
+          <div class="fld"><label for="u-role">Permissão</label>
+            <select id="u-role"><option value="operador">Operador: lança e consulta</option><option value="admin">Administrador: tudo, inclusive excluir e importar</option></select></div>
+          <p class="err" id="u-err" role="alert" hidden></p>
+          <button class="btn btn-y" type="submit">Criar usuário</button>
+        </form>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Editar lançamento -->
+<dialog id="dlg-edit" class="dlg">
+  <form method="dialog" id="edit-form" novalidate>
+    <h2>Editar lançamento</h2>
+    <div class="row2">
+      <div class="fld"><label for="x-date">Data</label><input type="date" id="x-date" required></div>
+      <div class="fld"><label for="x-amount">Valor</label><div class="money"><span>R$</span><input id="x-amount" inputmode="decimal" required></div></div>
+    </div>
+    <fieldset class="fld"><legend>Forma de pagamento</legend><div class="chips" id="x-methods"></div></fieldset>
+    <div class="fld"><label for="x-note">Observação</label><input id="x-note" maxlength="300"></div>
+    <p class="meta" id="x-meta"></p>
+    <p class="err" id="x-err" role="alert" hidden></p>
+    <div class="dlg-acts">
+      <button type="button" class="btn btn-danger admin-only" id="x-del">Excluir</button>
+      <span class="grow"></span>
+      <button type="button" class="btn btn-ghost" id="x-cancel">Cancelar</button>
+      <button type="submit" class="btn btn-y" value="save">Salvar</button>
+    </div>
+    <div class="confirm" id="x-confirm" hidden>
+      <span>Excluir este lançamento? Não dá para desfazer.</span>
+      <button type="button" class="btn btn-danger" id="x-del-yes">Sim, excluir</button>
+      <button type="button" class="btn btn-ghost" id="x-del-no">Voltar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Trocar senha -->
+<dialog id="dlg-pass" class="dlg">
+  <form method="dialog" id="pass-form" novalidate>
+    <h2>Trocar minha senha</h2>
+    <div class="fld"><label for="p-cur">Senha atual</label><input id="p-cur" type="password" autocomplete="current-password"></div>
+    <div class="fld"><label for="p-new">Nova senha (mín. 8 caracteres)</label><input id="p-new" type="password" autocomplete="new-password"></div>
+    <p class="err" id="p-err" role="alert" hidden></p>
+    <div class="dlg-acts"><span class="grow"></span><button type="button" class="btn btn-ghost" id="p-cancel">Cancelar</button><button class="btn btn-y" type="submit">Salvar</button></div>
+  </form>
+</dialog>
+
+<div class="tip" id="tip" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

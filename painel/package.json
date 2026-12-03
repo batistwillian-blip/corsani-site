@@ -1,0 +1,9 @@
+{
+  "name": "corsani-painel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Painel de entradas de caixa da Corsani Materiais de Construção",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node server.js" }
+}
