@@ -551,15 +551,92 @@
     if (t.includes('�')) t = new TextDecoder('windows-1252').decode(buf);
     return t;
   }
+
+  // ---------- leitura de planilha .xlsx (tudo no navegador; o arquivo não sai do computador) ----------
+  async function unzip(buf, wanted) {
+    const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+    let eocd = -1;
+    for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('Arquivo do Excel inválido ou corrompido.');
+    let p = dv.getUint32(eocd + 16, true); const n = dv.getUint16(eocd + 10, true); const out = {};
+    for (let k = 0; k < n; k++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+      const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+      const name = dec.decode(u8.subarray(p + 46, p + 46 + nl));
+      p += 46 + nl + xl + cl;
+      if (!wanted(name)) continue;
+      const start = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true);
+      const data = u8.slice(start, start + csize);
+      if (method === 0) out[name] = dec.decode(data);
+      else if (method === 8) out[name] = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    }
+    return out;
+  }
+  const MESES = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+  function cellNum(v) {
+    if (typeof v === 'number') return v;
+    const s = String(v ?? '').trim().replace(/[R$\s]/g, '');
+    if (!s) return NaN;
+    if (/^\d{1,3}(,\d{3})+,\d{1,2}$/.test(s)) { const i = s.lastIndexOf(','); return parseFloat(s.slice(0, i).replace(/,/g, '') + '.' + s.slice(i + 1)); }
+    const c = parseMoney(s); return Number.isFinite(c) ? c / 100 : NaN;
+  }
+  async function parseXlsx(buf) {
+    const files = await unzip(buf, (n) => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/[^/]+\.xml)$/.test(n));
+    const xml = (t) => new DOMParser().parseFromString(t || '<x/>', 'application/xml');
+    const tags = (node, name) => [...node.getElementsByTagNameNS('*', name)];
+    const shared = tags(xml(files['xl/sharedStrings.xml']), 'si').map((si) => tags(si, 't').map((t) => t.textContent).join(''));
+    const rels = {}; for (const r of tags(xml(files['xl/_rels/workbook.xml.rels']), 'Relationship')) rels[r.getAttribute('Id')] = r.getAttribute('Target').replace(/^\/?(xl\/)?/, 'xl/');
+    const sheets = tags(xml(files['xl/workbook.xml']), 'sheet').map((s) => ({ name: s.getAttribute('name'), path: rels[s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || s.getAttribute('r:id')] }));
+    if (!sheets.length) throw new Error('Não encontrei abas na planilha.');
+    const rows = [], errors = [], fixes = [];
+    for (const sh of sheets) {
+      const doc = xml(files[sh.path]);
+      const grid = []; // linhas: {A,B,C}
+      for (const r of tags(doc, 'row')) {
+        const line = {};
+        for (const c of tags(r, 'c')) {
+          const col = (c.getAttribute('r') || '').replace(/\d+/g, ''); if (!['A', 'B', 'C'].includes(col)) continue;
+          const t = c.getAttribute('t'), v = tags(c, 'v')[0]?.textContent;
+          line[col] = t === 's' ? shared[+v] : t === 'inlineStr' ? tags(c, 't').map((x) => x.textContent).join('') : t === 'str' ? v : (v != null ? Number(v) : undefined);
+        }
+        line.row = +r.getAttribute('r'); grid.push(line);
+      }
+      // linhas de dia: coluna A é data do Excel (número de série)
+      const days = grid.filter((l) => typeof l.A === 'number' && l.A > 40000 && l.A < 60000);
+      if (!days.length) continue;
+      const valCol = ['C', 'B'].map((k) => [k, days.filter((l) => Number.isFinite(cellNum(l[k])) && cellNum(l[k]) > 0).length]).sort((a, b) => b[1] - a[1])[0][0];
+      const toIso = (serial) => d2s(new Date(Date.UTC(1899, 11, 30) + Math.round(serial) * 864e5));
+      // mês e ano da aba: pelo nome (ex.: "julho") ou pelo mês mais comum
+      const count = new Map(); for (const l of days) { const k = toIso(l.A).slice(0, 7); count.set(k, (count.get(k) || 0) + 1); }
+      const common = [...count].sort((a, b) => b[1] - a[1])[0][0];
+      const mi = MESES.indexOf(norm(sh.name));
+      const ym = mi >= 0 ? common.slice(0, 4) + '-' + String(mi + 1).padStart(2, '0') : common;
+      for (const l of days) {
+        let d = toIso(l.A);
+        if (d.slice(0, 7) !== ym) {
+          const fixed = ym + d.slice(7);
+          if (d2s(s2d(fixed)) === fixed) { fixes.push(`Aba ${sh.name}: ${fmtDate(d)} → ${fmtDate(fixed)}`); d = fixed; }
+        }
+        const v = cellNum(l[valCol]);
+        if (!Number.isFinite(v) || v <= 0) { if (String(l[valCol] ?? '').trim()) errors.push(`Aba ${sh.name}, linha ${l.row}: valor "${l[valCol]}" não entendido`); continue; }
+        rows.push({ date: d, amount_cents: Math.round(v * 100), method: 'Não informado', note: 'Total do dia (planilha)' });
+      }
+    }
+    if (!rows.length) throw new Error('Não encontrei dias com valores na planilha. A data deve estar na coluna A e o valor na coluna B ou C.');
+    rows.sort((a, b) => (a.date < b.date ? -1 : 1));
+    return { rows, errors, fixes };
+  }
   $('#imp-file').addEventListener('change', async (e) => {
     const f = e.target.files[0]; impRows = []; $('#imp-go').disabled = true; showErr($('#imp-err'), '');
     if (!f) { $('#imp-preview').innerHTML = ''; return; }
     const head = new Uint8Array(await f.slice(0, 2).arrayBuffer());
-    if (/\.xls[xm]?$/i.test(f.name) || (head[0] === 0x50 && head[1] === 0x4b)) {
-      $('#imp-preview').innerHTML = '<p class="err">Esse arquivo é do Excel (.xlsx). Abra a planilha no Excel e use <b>Arquivo → Salvar como → CSV (separado por ponto e vírgula)</b>, ou escolha o arquivo .csv já preparado.</p>';
-      return;
-    }
-    const { rows, errors } = parseCsv(await readText(f));
+    let rows, errors, fixes = [];
+    try {
+      if (head[0] === 0x50 && head[1] === 0x4b) ({ rows, errors, fixes } = await parseXlsx(await f.arrayBuffer()));
+      else if (/\.xls$/i.test(f.name)) throw new Error('Formato .xls antigo. No Excel, salve como .xlsx (Pasta de Trabalho do Excel) e tente de novo.');
+      else ({ rows, errors } = parseCsv(await readText(f)));
+    } catch (x) { $('#imp-preview').innerHTML = `<p class="err">${esc(x.message)}</p>`; return; }
     impRows = rows;
     const months = new Map(); for (const r of rows) { const k = monthStart(r.date); const a = months.get(k) || { t: 0, n: 0 }; a.t += r.amount_cents; a.n++; months.set(k, a); }
     const sorted = rows.map((r) => r.date).sort();
@@ -567,7 +644,7 @@
       <div class="note-box"><b>${NUM.format(rows.length)} linhas prontas</b> · ${fmtDate(sorted[0])} a ${fmtDate(sorted.at(-1))} · total <b>${brl(sum(rows))}</b></div>
       <div class="tablewrap"><table><thead><tr><th>Mês</th><th class="num">Linhas</th><th class="num">Total</th></tr></thead><tbody>
       ${[...months].sort().map(([k, a]) => `<tr><td>${esc(monthName(k))}</td><td class="num">${a.n}</td><td class="num">${brl(a.t)}</td></tr>`).join('')}
-      </tbody></table></div>${errors.length ? `<p class="err">${errors.length} linha(s) com problema serão ignoradas:<br>${errors.slice(0, 8).map(esc).join('<br>')}${errors.length > 8 ? '<br>…' : ''}</p>` : ''}`
+      </tbody></table></div>${fixes.length ? `<p class="note-box"><b>Datas corrigidas</b> (estavam com o mês errado na aba):<br>${fixes.map(esc).join('<br>')}</p>` : ''}${errors.length ? `<p class="err">${errors.length} linha(s) com problema serão ignoradas:<br>${errors.slice(0, 8).map(esc).join('<br>')}${errors.length > 8 ? '<br>…' : ''}</p>` : ''}`
       : `<p class="err">Nenhuma linha válida. ${errors.slice(0, 5).map(esc).join('<br>')}</p>`;
     $('#imp-go').disabled = !rows.length;
   });
@@ -576,7 +653,7 @@
     try {
       const r = await api('POST', '/api/import', { rows: impRows, replace_imported: $('#imp-replace').checked });
       toast(`${NUM.format(r.imported)} lançamentos importados${r.removed ? ` (${NUM.format(r.removed)} antigos substituídos)` : ''}.`);
-      invalidate(); impRows = []; $('#imp-file').value = ''; $('#imp-preview').innerHTML = ''; $('#imp-replace').checked = false;
+      invalidate(); impRows = []; $('#imp-file').value = ''; $('#imp-preview').innerHTML = ''; $('#imp-replace').checked = true;
       location.hash = '#painel';
     } catch (x) { showErr($('#imp-err'), x.message); btn.disabled = false; }
   });

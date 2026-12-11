@@ -131,11 +131,11 @@
     <section class="view" id="v-importar" hidden>
       <header class="vhead"><div><span class="band navy">Administração</span><h1>Importar planilha</h1></div></header>
       <div class="card narrow">
-        <p>Envie um arquivo <b>CSV</b> separado por ponto e vírgula, com as colunas <code>data;valor;forma;observacao</code>. Exemplo: <code>02/12/2026;9945,00;Pix;Fechamento</code>.</p>
-        <p class="muted">Formas aceitas: <span id="imp-methods"></span>. Linhas sem forma entram como "Não informado".</p>
-        <div class="fld"><label for="imp-file">Arquivo CSV</label><input type="file" id="imp-file" accept=".csv,text/csv"></div>
+        <p>Escolha a <b>planilha de caixa do Excel</b> (por exemplo, <code>CAIXA ABRIL.xlsx</code>). O painel lê todas as abas dos meses: data na coluna A e total do dia na coluna B ou C. Totais do mês e anotações de lado são ignorados. A planilha é lida aqui no seu navegador e só os valores dos dias são gravados no painel.</p>
+        <p class="muted">Também aceita CSV com <code>data;valor;forma;observacao</code>. Formas aceitas: <span id="imp-methods"></span>.</p>
+        <div class="fld"><label for="imp-file">Planilha (.xlsx) ou CSV</label><input type="file" id="imp-file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></div>
         <div id="imp-preview"></div>
-        <label class="check"><input type="checkbox" id="imp-replace"> Substituir tudo o que já foi importado antes (os lançamentos feitos à mão não são apagados)</label>
+        <label class="check"><input type="checkbox" id="imp-replace" checked> Substituir tudo o que já foi importado antes (os lançamentos feitos à mão não são apagados)</label>
         <p class="err" id="imp-err" role="alert" hidden></p>
         <button class="btn btn-y" id="imp-go" type="button" disabled>Importar</button>
       </div>
