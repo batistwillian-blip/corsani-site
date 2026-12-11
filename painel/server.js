@@ -46,7 +46,27 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS entries_date ON entries(date);
+  -- tentativas de login: chave 'u:<usuário>' ou 'ip:<endereço>'
+  CREATE TABLE IF NOT EXISTS login_guard (
+    key TEXT PRIMARY KEY,
+    fails INTEGER NOT NULL DEFAULT 0,
+    first_at INTEGER NOT NULL DEFAULT 0,
+    locked_until INTEGER NOT NULL DEFAULT 0,
+    locks INTEGER NOT NULL DEFAULT 0,
+    last_lock_at INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS login_log (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT ''
+  );
 `);
+if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'remember')) {
+  db.exec('ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1');
+}
 
 const METHODS = ['Dinheiro', 'Pix', 'Cartão de débito', 'Cartão de crédito', 'Boleto / a prazo', 'Permuta', 'Não informado'];
 
@@ -64,6 +84,7 @@ function checkPassword(pw, stored) {
   return ref.length === key.length && crypto.timingSafeEqual(ref, key);
 }
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex')); // mesmo tempo de resposta para usuário inexistente
 
 // ---------- primeiro administrador ----------
 (function bootstrap() {
@@ -113,7 +134,7 @@ function cookies(req) {
 }
 const isHttps = (req) => String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
 function sessionCookie(req, token, maxAge) {
-  return `sid=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
+  return `sid=${token}; Path=/; HttpOnly; SameSite=Strict${maxAge == null ? '' : `; Max-Age=${maxAge}`}${isHttps(req) ? '; Secure' : ''}`;
 }
 function currentUser(req) {
   const sid = cookies(req).sid; if (!sid) return null;
@@ -126,13 +147,40 @@ function sameOrigin(req) {
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 
-// tentativas de login por IP
-const attempts = new Map();
-function tooMany(ip) {
-  const now = Date.now(); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
-  attempts.set(ip, a); return a.length >= 10;
+// ---------- proteção do login ----------
+// Usuário: 5 erros seguidos bloqueiam por 15 min; cada novo bloqueio em 24 h dobra o tempo (até 24 h).
+// IP: 20 erros em 15 min bloqueiam o endereço por 30 min.
+const GUARD = {
+  u: { max: 5, window: 15 * 60e3, lock: 15 * 60e3 },
+  ip: { max: 20, window: 15 * 60e3, lock: 30 * 60e3 },
+};
+const getGuard = (key) => db.prepare('SELECT * FROM login_guard WHERE key = ?').get(key) || { key, fails: 0, first_at: 0, locked_until: 0, locks: 0, last_lock_at: 0 };
+const saveGuard = (g) => db.prepare(`INSERT INTO login_guard (key, fails, first_at, locked_until, locks, last_lock_at) VALUES (?,?,?,?,?,?)
+  ON CONFLICT(key) DO UPDATE SET fails=excluded.fails, first_at=excluded.first_at, locked_until=excluded.locked_until, locks=excluded.locks, last_lock_at=excluded.last_lock_at`)
+  .run(g.key, g.fails, g.first_at, g.locked_until, g.locks, g.last_lock_at);
+function registerFail(key, rule) {
+  const now = Date.now(); const g = getGuard(key);
+  if (now - g.first_at > rule.window) { g.fails = 0; g.first_at = now; }
+  g.fails++;
+  if (g.fails >= rule.max) {
+    g.locks = now - g.last_lock_at < 864e5 ? g.locks + 1 : 1;
+    g.locked_until = now + Math.min(rule.lock * 2 ** (g.locks - 1), 864e5);
+    g.last_lock_at = now; g.fails = 0; g.first_at = now;
+  }
+  saveGuard(g); return g;
 }
-const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const lockedFor = (key) => Math.max(0, getGuard(key).locked_until - Date.now());
+const clearGuard = (key) => db.prepare('DELETE FROM login_guard WHERE key = ?').run(key);
+const mins = (ms) => { const m = Math.ceil(ms / 60e3); return m >= 60 ? `${Math.ceil(m / 60)} hora(s)` : `${m} minuto(s)`; };
+function logLogin(username, ip, ok, reason) {
+  db.prepare('INSERT INTO login_log (at, username, ip, ok, reason) VALUES (?,?,?,?,?)').run(Date.now(), username.slice(0, 60), ip, ok ? 1 : 0, reason);
+  db.prepare('DELETE FROM login_log WHERE at < ?').run(Date.now() - 90 * 864e5); // guarda 90 dias
+}
+// O proxy (Traefik) acrescenta o IP real no FIM do X-Forwarded-For; o começo pode ser falsificado pelo cliente.
+const clientIp = (req) => {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return (xff.at(-1) || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+};
 
 // ---------- validação ----------
 function validDate(s) {
@@ -157,17 +205,32 @@ async function api(req, res, url) {
 
   if (p === '/api/login' && m === 'POST') {
     const ip = clientIp(req);
-    if (tooMany(ip)) return fail(res, 429, 'Muitas tentativas. Aguarde 15 minutos.');
     const b = await readJson(req, 10000);
-    const u = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(String(b.username || '').trim());
-    if (!u || !checkPassword(String(b.password || ''), u.pass_hash)) {
-      attempts.get(ip).push(Date.now());
-      return fail(res, 401, 'Usuário ou senha incorretos.');
+    const username = String(b.username || '').trim().toLowerCase();
+    const remember = !!b.remember;
+    if (!username || !b.password) return fail(res, 400, 'Informe usuário e senha.');
+    const ipKey = 'ip:' + ip, uKey = 'u:' + username;
+    let wait = lockedFor(ipKey);
+    if (wait) { logLogin(username, ip, false, 'ip bloqueado'); return fail(res, 429, `Muitas tentativas deste local. Tente de novo em ${mins(wait)}.`); }
+    wait = lockedFor(uKey);
+    if (wait) { logLogin(username, ip, false, 'usuário bloqueado'); return fail(res, 429, `Acesso bloqueado por excesso de tentativas. Tente de novo em ${mins(wait)} ou peça a um administrador para desbloquear.`); }
+    const u = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+    const ok = checkPassword(String(b.password), u ? u.pass_hash : DUMMY_HASH) && u && u.active;
+    if (!ok) {
+      registerFail(ipKey, GUARD.ip);
+      const g = registerFail(uKey, GUARD.u);
+      logLogin(username, ip, false, !u ? 'usuário inexistente' : !u.active ? 'usuário desativado' : 'senha errada');
+      if (g.locked_until > Date.now()) return fail(res, 429, `Acesso bloqueado por ${mins(g.locked_until - Date.now())} por excesso de tentativas.`);
+      const left = GUARD.u.max - g.fails;
+      return fail(res, 401, `Usuário ou senha incorretos.${left <= 3 ? ` Restam ${left} tentativa(s) antes do bloqueio.` : ''}`);
     }
+    clearGuard(uKey);
+    logLogin(username, ip, true, remember ? 'manter conectado' : '');
     const token = crypto.randomBytes(32).toString('hex');
+    const ttl = remember ? SESSION_DAYS * 864e5 : 12 * 3600e3;
     db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-    db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)').run(sha(token), u.id, Date.now() + SESSION_DAYS * 864e5);
-    return send(res, 200, { user: { id: u.id, username: u.username, name: u.name, role: u.role } }, { 'Set-Cookie': sessionCookie(req, token, SESSION_DAYS * 86400) });
+    db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, remember) VALUES (?,?,?,?)').run(sha(token), u.id, Date.now() + ttl, remember ? 1 : 0);
+    return send(res, 200, { user: { id: u.id, username: u.username, name: u.name, role: u.role } }, { 'Set-Cookie': sessionCookie(req, token, remember ? SESSION_DAYS * 86400 : null) });
   }
   if (p === '/api/logout' && m === 'POST') {
     const sid = cookies(req).sid; if (sid) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha(sid));
@@ -186,6 +249,8 @@ async function api(req, res, url) {
     if (!checkPassword(String(b.current || ''), row.pass_hash)) return fail(res, 400, 'Senha atual incorreta.');
     if (String(b.next || '').length < 8) return fail(res, 400, 'A nova senha precisa ter pelo menos 8 caracteres.');
     db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(String(b.next)), user.id);
+    // desconecta os outros computadores
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(user.id, sha(cookies(req).sid));
     return send(res, 200, { ok: true });
   }
 
@@ -250,7 +315,13 @@ async function api(req, res, url) {
   // usuários
   if (p === '/api/users' && m === 'GET') {
     if (!admin) return fail(res, 403, 'Acesso restrito.');
-    return send(res, 200, { users: db.prepare('SELECT id, username, name, role, active, created_at FROM users ORDER BY name').all() });
+    const users = db.prepare('SELECT id, username, name, role, active, created_at FROM users ORDER BY name').all()
+      .map((u) => ({ ...u, locked_until: getGuard('u:' + u.username.toLowerCase()).locked_until > Date.now() ? getGuard('u:' + u.username.toLowerCase()).locked_until : 0 }));
+    return send(res, 200, { users });
+  }
+  if (p === '/api/login-log' && m === 'GET') {
+    if (!admin) return fail(res, 403, 'Acesso restrito.');
+    return send(res, 200, { log: db.prepare('SELECT at, username, ip, ok, reason FROM login_log ORDER BY id DESC LIMIT 60').all() });
   }
   if (p === '/api/users' && m === 'POST') {
     if (!admin) return fail(res, 403, 'Acesso restrito.');
@@ -280,6 +351,7 @@ async function api(req, res, url) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     }
     if (!active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    if (b.unlock || b.password) clearGuard('u:' + target.username.toLowerCase());
     return send(res, 200, { ok: true });
   }
 

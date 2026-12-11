@@ -19,9 +19,10 @@
   <div class="login-card">
     <img src="/logo.png" alt="Corsani Materiais de Construção" class="login-logo">
     <span class="band">Painel de caixa</span>
-    <form id="login-form" novalidate>
-      <div class="fld"><label for="l-user">Usuário</label><input id="l-user" autocomplete="username" autocapitalize="none" required></div>
-      <div class="fld"><label for="l-pass">Senha</label><input id="l-pass" type="password" autocomplete="current-password" required></div>
+    <form id="login-form" method="post" action="/" novalidate>
+      <div class="fld"><label for="l-user">Usuário</label><input id="l-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+      <div class="fld"><label for="l-pass">Senha</label><div class="passwrap"><input id="l-pass" name="password" type="password" autocomplete="current-password" required><button type="button" class="showpass" id="l-show" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button></div></div>
+      <label class="check"><input type="checkbox" id="l-remember" name="remember"> <span>Manter conectado neste computador <small class="muted">(30 dias; não marque em computador de uso público)</small></span></label>
       <p class="err" id="l-err" role="alert" hidden></p>
       <button class="btn btn-y" type="submit">Entrar</button>
     </form>
@@ -156,6 +157,10 @@
           <p class="err" id="u-err" role="alert" hidden></p>
           <button class="btn btn-y" type="submit">Criar usuário</button>
         </form>
+        <div class="card span2">
+          <div class="card-h"><h2>Tentativas de acesso</h2><span class="hint">Últimas 60 · guardadas por 90 dias · 5 erros seguidos bloqueiam o usuário por 15 min</span></div>
+          <div class="tablewrap" id="log-list"></div>
+        </div>
       </div>
     </section>
   </main>

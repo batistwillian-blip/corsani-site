@@ -107,10 +107,16 @@
     e.preventDefault();
     const btn = e.submitter || $('#login-form .btn'); btn.disabled = true; showErr($('#l-err'), '');
     try {
-      await api('POST', '/api/login', { username: $('#l-user').value, password: $('#l-pass').value });
+      await api('POST', '/api/login', { username: $('#l-user').value, password: $('#l-pass').value, remember: $('#l-remember').checked });
+      store.set('remember', $('#l-remember').checked ? '1' : '0');
       $('#l-pass').value = '';
       await boot();
     } catch (err) { showErr($('#l-err'), err.message); } finally { btn.disabled = false; }
+  });
+  $('#l-remember').checked = store.get('remember') === '1';
+  $('#l-show').addEventListener('click', (e) => {
+    const i = $('#l-pass'), show = i.type === 'password';
+    i.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Ocultar' : 'Mostrar'; e.target.setAttribute('aria-pressed', String(show)); i.focus();
   });
   $('#btn-logout').addEventListener('click', async () => { await api('POST', '/api/logout').catch(() => {}); showLogin(); });
 
@@ -666,12 +672,17 @@
     users = (await api('GET', '/api/users')).users;
     $('#u-list').innerHTML = `<div class="ul">${users.map((u) => `
       <div class="u${u.active ? '' : ' off'}" data-id="${u.id}">
-        <div class="nm">${esc(u.name)}<span class="pill${u.role === 'admin' ? ' adm' : ''}">${u.role === 'admin' ? 'Admin' : 'Operador'}</span>${u.active ? '' : '<span class="pill">Desativado</span>'}<small>${esc(u.username)}</small></div>
-        <div class="acts">${u.id === S.user.id ? '<span class="muted">você</span>' : `
+        <div class="nm">${esc(u.name)}<span class="pill${u.role === 'admin' ? ' adm' : ''}">${u.role === 'admin' ? 'Admin' : 'Operador'}</span>${u.active ? '' : '<span class="pill">Desativado</span>'}${u.locked_until ? `<span class="pill lock">Bloqueado até ${new Date(u.locked_until).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}</span>` : ''}<small>${esc(u.username)}</small></div>
+        <div class="acts">${u.locked_until ? '<button type="button" class="linkbtn" data-a="unlock">Desbloquear</button>' : ''}${u.id === S.user.id ? '<span class="muted">você</span>' : `
           <button type="button" class="linkbtn" data-a="role">${u.role === 'admin' ? 'Tornar operador' : 'Tornar admin'}</button>
           <button type="button" class="linkbtn" data-a="pass">Nova senha</button>
           <button type="button" class="linkbtn" data-a="active">${u.active ? 'Desativar' : 'Reativar'}</button>`}</div>
       </div>`).join('')}</div>`;
+    const log = (await api('GET', '/api/login-log')).log;
+    const when = (ms) => new Date(ms).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+    $('#log-list').innerHTML = log.length ? `<table><thead><tr><th>Quando</th><th>Usuário</th><th>Resultado</th><th>Endereço (IP)</th></tr></thead><tbody>${
+      log.map((l) => `<tr><td>${when(l.at)}</td><td>${esc(l.username)}</td><td>${l.ok ? '<span class="ok">✓ Entrou</span>' : `<span class="no">✕ Recusado</span> <span class="muted">${esc(l.reason)}</span>`}</td><td class="muted">${esc(l.ip)}</td></tr>`).join('')
+    }</tbody></table>` : '<div class="empty">Nenhuma tentativa registrada.</div>';
   }
   $('#u-list').addEventListener('click', async (e) => {
     const b = e.target.closest('button[data-a]'); if (!b) return;
@@ -679,6 +690,7 @@
     const body = { name: u.name };
     if (b.dataset.a === 'role') body.role = u.role === 'admin' ? 'operador' : 'admin';
     if (b.dataset.a === 'active') body.active = !u.active;
+    if (b.dataset.a === 'unlock') body.unlock = true;
     if (b.dataset.a === 'pass') {
       const p = prompt(`Nova senha para ${u.name} (mínimo 8 caracteres):`); if (!p) return;
       body.password = p;
