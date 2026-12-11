@@ -55,6 +55,10 @@ db.exec(`
     locks INTEGER NOT NULL DEFAULT 0,
     last_lock_at INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS login_log (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,
@@ -182,6 +186,12 @@ const clientIp = (req) => {
   return (xff.at(-1) || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
 };
 
+function readSettings() {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'metas'").get();
+  let metas = {}; try { metas = row ? JSON.parse(row.value) : {}; } catch { metas = {}; }
+  return { metas };
+}
+
 // ---------- validação ----------
 function validDate(s) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) return false;
@@ -241,7 +251,22 @@ async function api(req, res, url) {
   if (!user) return fail(res, 401, 'Faça login para continuar.');
   const admin = user.role === 'admin';
 
-  if (p === '/api/me' && m === 'GET') return send(res, 200, { user, methods: METHODS });
+  if (p === '/api/me' && m === 'GET') return send(res, 200, { user, methods: METHODS, settings: readSettings() });
+
+  // metas: { "2026-12": 30000000, "padrao": 30000000 } em centavos
+  if (p === '/api/settings' && m === 'PUT') {
+    if (!admin) return fail(res, 403, 'Só administradores podem alterar a meta.');
+    const b = await readJson(req, 10000);
+    const month = String(b.month || '');
+    const cents = Math.round(Number(b.meta_cents));
+    if (!/^\d{4}-\d{2}$/.test(month)) return fail(res, 400, 'Mês inválido.');
+    if (!Number.isFinite(cents) || cents < 0 || cents > 1e12) return fail(res, 400, 'Meta inválida.');
+    const metas = readSettings().metas;
+    if (cents) metas[month] = cents; else delete metas[month];
+    if (b.default) { if (cents) metas.padrao = cents; else delete metas.padrao; }
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('metas', JSON.stringify(metas));
+    return send(res, 200, { settings: readSettings() });
+  }
 
   if (p === '/api/password' && m === 'POST') {
     const b = await readJson(req, 10000);

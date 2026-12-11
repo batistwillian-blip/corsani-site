@@ -70,23 +70,61 @@
         </div>
       </header>
 
+      <!-- Pulso do mês atual (independe do filtro) -->
+      <section class="pulse" aria-labelledby="pulse-t">
+        <div class="sec-h"><h2 id="pulse-t">Pulso do mês</h2><span class="hint" id="pulse-sub"></span></div>
+        <div class="pulse-grid">
+          <article class="pcard pc-main" id="p-month"></article>
+          <article class="pcard" id="p-proj"></article>
+          <article class="pcard" id="p-today"></article>
+        </div>
+      </section>
+
+      <div class="sec-h"><h2>Período selecionado</h2><span class="hint" id="period-sub"></span></div>
       <div class="kpis" id="kpis"></div>
 
       <div class="grid2">
         <article class="card span2">
           <div class="card-h"><h2 id="c-daily-t">Entradas por dia</h2><button type="button" class="linkbtn" id="toggle-table">Ver tabela</button></div>
+          <div class="legend" id="l-daily"></div>
           <div class="chart" id="c-daily"></div>
           <div class="tablewrap" id="t-daily" hidden></div>
         </article>
-        <article class="card span2">
-          <div class="card-h"><h2>Total por mês</h2><span class="hint">Últimos 12 meses · em destaque, os meses do período</span></div>
+
+        <article class="card">
+          <div class="card-h"><h2>Ritmo do mês</h2><span class="hint" id="h-pace"></span></div>
+          <div class="legend" id="l-pace"></div>
+          <div class="chart" id="c-pace"></div>
+        </article>
+        <article class="card">
+          <div class="card-h"><h2>Total por mês</h2><span class="hint">Em destaque, os meses do período</span></div>
           <div class="chart" id="c-month"></div>
         </article>
+
+        <article class="card span2">
+          <div class="card-h"><h2>Calendário de entradas</h2><span class="hint" id="h-heat"></span></div>
+          <div class="heat" id="c-heat"></div>
+        </article>
+
         <article class="card">
           <div class="card-h"><h2>Média por dia da semana</h2><span class="hint">Dias com movimento</span></div>
           <div class="hbars" id="c-week"></div>
         </article>
         <article class="card">
+          <div class="card-h"><h2>Momento do mês</h2><span class="hint">Média diária por fase</span></div>
+          <div class="hbars" id="c-phase"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-h"><h2>Maiores dias</h2><span class="hint">No período</span></div>
+          <ol class="rank" id="c-top"></ol>
+        </article>
+        <article class="card insights-card">
+          <div class="card-h"><h2>Destaques</h2><span class="hint">Calculados automaticamente</span></div>
+          <ul class="insights" id="c-ins"></ul>
+        </article>
+
+        <article class="card span2">
           <div class="card-h"><h2>Por forma de pagamento</h2></div>
           <div class="hbars" id="c-method"></div>
         </article>
@@ -200,6 +238,18 @@
     <div class="fld"><label for="p-new">Nova senha (mín. 8 caracteres)</label><input id="p-new" type="password" autocomplete="new-password"></div>
     <p class="err" id="p-err" role="alert" hidden></p>
     <div class="dlg-acts"><span class="grow"></span><button type="button" class="btn btn-ghost" id="p-cancel">Cancelar</button><button class="btn btn-y" type="submit">Salvar</button></div>
+  </form>
+</dialog>
+
+<!-- Meta do mês -->
+<dialog id="dlg-meta" class="dlg">
+  <form method="dialog" id="meta-form" novalidate>
+    <h2 id="meta-t">Meta do mês</h2>
+    <div class="fld"><label for="meta-v">Meta de entradas</label><div class="money"><span>R$</span><input id="meta-v" inputmode="decimal" placeholder="0,00"></div></div>
+    <label class="check"><input type="checkbox" id="meta-def" checked> Usar também como meta padrão para os próximos meses</label>
+    <p class="muted">Deixe em branco ou zero para tirar a meta deste mês.</p>
+    <p class="err" id="meta-err" role="alert" hidden></p>
+    <div class="dlg-acts"><span class="grow"></span><button type="button" class="btn btn-ghost" id="meta-cancel">Cancelar</button><button class="btn btn-y" type="submit">Salvar meta</button></div>
   </form>
 </dialog>
 

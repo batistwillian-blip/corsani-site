@@ -123,7 +123,7 @@
   async function boot() {
     try {
       const me = await api('GET', '/api/me');
-      S.user = me.user; S.methods = me.methods;
+      S.user = me.user; S.methods = me.methods; S.settings = me.settings || { metas: {} };
     } catch { showLogin(); return; }
     document.body.classList.toggle('is-admin', S.user.role === 'admin');
     $('#me-name').textContent = S.user.name;
@@ -207,82 +207,202 @@
   }
   const inRange = (rows, a, b) => rows.filter((r) => r.date >= a && r.date <= b);
   const sum = (rows) => rows.reduce((t, r) => t + r.amount_cents, 0);
+  const wday = (d) => s2d(d).getUTCDay();
+  const isWorkday = (d) => wday(d) !== 0; // a loja abre de segunda a sábado
+  const median = (arr) => { if (!arr.length) return 0; const a = [...arr].sort((x, y) => x - y), h = a.length >> 1; return a.length % 2 ? a[h] : (a[h - 1] + a[h]) / 2; };
+  const daysIn = (map, a, b) => [...map].filter(([d]) => d >= a && d <= b);
+  const sumDays = (list) => list.reduce((t, [, v]) => t + v, 0);
+  const signPct = (x) => `${x >= 0 ? '+' : '−'}${pct(Math.abs(x))}`;
+  function deltaHtml(cur, old, label) {
+    if (!old) return `<span class="muted">${label ? 'sem dados de ' + esc(label) : 'sem comparação'}</span>`;
+    const x = (cur - old) / old, up = x >= 0;
+    return `<span class="delta ${up ? 'up' : 'down'}">${up ? '▲' : '▼'} ${pct(Math.abs(x))}</span>${label ? ' vs. ' + esc(label) : ''}`;
+  }
+  const metaFor = (month) => { const m = S.settings?.metas || {}; return m[month] ?? m.padrao ?? 0; };
+
+  // quanto se espera num dia: média do mesmo dia da semana nos 90 dias anteriores à data de referência
+  function weekdayExpect(map, ref) {
+    const from = addDays(ref, -90);
+    const acc = Array.from({ length: 7 }, () => ({ t: 0, n: 0 })); let T = 0, N = 0;
+    for (const [d, v] of map) if (d >= from && d < ref) { const w = wday(d); acc[w].t += v; acc[w].n++; T += v; N++; }
+    const base = N ? T / N : 0;
+    return (w) => (acc[w].n >= 3 ? acc[w].t / acc[w].n : base);
+  }
 
   async function renderPainel() {
     if (!P.from) setPreset(P.preset || 'mes');
     else for (const b of $$('#presets button')) b.setAttribute('aria-pressed', String(b.dataset.p === P.preset));
     const all = await loadAll();
+    const map = byDay(all);
+    renderPulse(map);
+
     const rows = inRange(all, P.from, P.to);
-    const [pf, pt] = prevRange(P.from, P.to);
-    const prev = inRange(all, pf, pt);
     const days = byDay(rows);
-    const total = sum(rows), prevTotal = sum(prev);
-    const nDays = days.size, avg = nDays ? total / nDays : 0;
-    let best = null; for (const [d, v] of days) if (!best || v > best[1]) best = [d, v];
-    const prevDays = byDay(prev).size, prevAvg = prevDays ? prevTotal / prevDays : 0;
+    const [pf, pt] = prevRange(P.from, P.to);
+    const prevMap = byDay(inRange(all, pf, pt));
+    const vals = [...days.values()];
+    const total = sumDays([...days]), prevTotal = sumDays([...prevMap]);
+    const n = days.size, avg = n ? total / n : 0, prevAvg = prevMap.size ? prevTotal / prevMap.size : 0;
+    let best = null, worst = null;
+    for (const [d, v] of days) { if (!best || v > best[1]) best = [d, v]; if (!worst || v < worst[1]) worst = [d, v]; }
+    const above = vals.filter((v) => v >= avg).length;
+    const prevLbl = `${fmtShort(pf)} a ${fmtShort(pt)}`;
+    $('#period-sub').textContent = `${fmtDate(P.from)} a ${fmtDate(P.to)} · comparado com ${prevLbl}`;
 
-    const delta = (cur, old) => {
-      if (!old) return '<span class="muted">sem dados do período anterior</span>';
-      const x = (cur - old) / old, up = x >= 0;
-      return `<span class="delta ${up ? 'up' : 'down'}">${up ? '▲' : '▼'} ${pct(Math.abs(x))}</span> vs. ${fmtShort(pf)} a ${fmtShort(pt)}`;
-    };
     $('#kpis').innerHTML = `
-      <div class="kpi hero"><div class="lbl">Total de entradas</div><div class="val" title="${brl(total)}">${brl(total)}</div><div class="sub">${delta(total, prevTotal)}</div></div>
-      <div class="kpi"><div class="lbl">Média por dia</div><div class="val">${brl0(avg)}</div><div class="sub">${nDays ? delta(avg, prevAvg).replace(/ vs\..*$/, ' vs. anterior') : 'dias com movimento'}</div></div>
-      <div class="kpi"><div class="lbl">Melhor dia</div><div class="val">${best ? brl0(best[1]) : '—'}</div><div class="sub">${best ? cap(F_LONG.format(s2d(best[0]))) : 'sem lançamentos'}</div></div>
-      <div class="kpi"><div class="lbl">Dias com movimento</div><div class="val">${nDays}</div><div class="sub">${NUM.format(rows.length)} lançamento${rows.length === 1 ? '' : 's'} no período</div></div>`;
+      <div class="kpi hero"><div class="lbl">Total de entradas</div><div class="val" title="${brl(total)}">${brl(total)}</div><div class="sub">${deltaHtml(total, prevTotal, prevLbl)}</div></div>
+      <div class="kpi"><div class="lbl">Média por dia</div><div class="val">${brl0(avg)}</div><div class="sub">${deltaHtml(avg, prevAvg, 'anterior')}</div></div>
+      <div class="kpi"><div class="lbl">Dia típico (mediana)</div><div class="val">${brl0(median(vals))}</div><div class="sub">${n ? `${above} de ${n} dias acima da média` : '—'}</div></div>
+      <div class="kpi"><div class="lbl">Melhor dia</div><div class="val">${best ? brl0(best[1]) : '—'}</div><div class="sub">${best ? esc(cap(F_LONG.format(s2d(best[0])))) : 'sem lançamentos'}</div></div>
+      <div class="kpi"><div class="lbl">Dias com movimento</div><div class="val">${n}</div><div class="sub">${worst ? `menor: ${brl0(worst[1])} em ${fmtShort(worst[0])}` : '—'}</div></div>`;
 
-    drawDaily(rows);
-    drawMonthly(all);
+    drawDaily(rows, days, avg);
+    drawPace(map);
+    drawMonthly(map);
+    drawHeat(map);
     drawWeekday(days);
+    drawPhase(days);
+    drawTop(days, avg);
+    drawInsights(map, days, avg, total, prevTotal);
     drawMethods(rows);
   }
 
-  // caminho de barra com o topo arredondado (4px) e a base reta no eixo
+  // ---------- Pulso do mês (sempre o mês atual) ----------
+  function renderPulse(map) {
+    const t = todaySP(), ms = monthStart(t), me = monthEnd(t), mk = t.slice(0, 7);
+    const pms = addMonths(ms, -1), pSame = addMonths(t, -1), pme = monthEnd(pms);
+    const mtdDays = daysIn(map, ms, t), mtd = sumDays(mtdDays);
+    const prevSame = sumDays(daysIn(map, pms, pSame)), prevFull = sumDays(daysIn(map, pms, pme));
+    const exp = weekdayExpect(map, t);
+    const todayV = map.get(t) || 0;
+    let remaining = 0, remDays = 0;
+    for (let d = todayV ? addDays(t, 1) : t; d <= me; d = addDays(d, 1)) if (isWorkday(d)) { remaining += exp(wday(d)); remDays++; }
+    const proj = mtd + remaining;
+    let wdTotal = 0, wdDone = 0; for (let d = ms; d <= me; d = addDays(d, 1)) if (isWorkday(d)) { wdTotal++; if (d < t || (d === t && todayV)) wdDone++; }
+    const meta = metaFor(mk);
+    const isAdmin = S.user.role === 'admin';
+    $('#pulse-sub').textContent = `${monthName(ms)} · dia ${+t.slice(8)} · ${wdDone} de ${wdTotal} dias úteis`;
+
+    // card principal: acumulado + meta
+    let metaHtml = '';
+    if (meta) {
+      const prog = mtd / meta, ideal = wdTotal ? wdDone / wdTotal : 0;
+      const falta = Math.max(0, meta - mtd);
+      metaHtml = `
+        <div class="goal">
+          <div class="goal-top"><span>Meta <b>${brl0(meta)}</b></span><span><b>${pct(Math.min(prog, 9.99))}</b> atingido</span></div>
+          <div class="bar" role="img" aria-label="${pct(prog)} da meta"><span class="bar-f" data-w="${Math.min(prog, 1) * 100}"></span><span class="bar-m" data-l="${ideal * 100}" title="Onde deveria estar hoje"></span></div>
+          <div class="goal-foot">${falta ? `Faltam <b>${brl0(falta)}</b>${remDays ? ` · <b>${brl0(falta / remDays)}</b> por dia nos ${remDays} dias úteis restantes` : ''}` : '<b>Meta batida!</b>'}${isAdmin ? ' · <button type="button" class="linkbtn inv" data-meta>alterar meta</button>' : ''}</div>
+        </div>`;
+    } else if (isAdmin) {
+      metaHtml = '<div class="goal"><button type="button" class="btn btn-y btn-sm" data-meta>Definir meta do mês</button></div>';
+    }
+    $('#p-month').innerHTML = `
+      <span class="lbl">Acumulado em ${esc(F_MONTH.format(s2d(ms)).split(' ')[0])} até hoje</span>
+      <span class="big">${brl(mtd)}</span>
+      <span class="sub">${deltaHtml(mtd, prevSame, `mesmo ponto de ${F_MONTH.format(s2d(pms)).split(' ')[0]} (${brl0(prevSame)})`)}</span>
+      ${metaHtml}`;
+    const bf = $('#p-month .bar-f'); if (bf) bf.style.width = bf.dataset.w + '%';
+    const bm = $('#p-month .bar-m'); if (bm) bm.style.left = bm.dataset.l + '%';
+
+    // projeção
+    const projVsPrev = prevFull ? (proj - prevFull) / prevFull : null;
+    $('#p-proj').innerHTML = `
+      <span class="lbl">Projeção para o fechamento</span>
+      <span class="mid">${brl0(proj)}</span>
+      <span class="sub">${projVsPrev == null ? '' : `<span class="delta ${projVsPrev >= 0 ? 'up' : 'down'}">${projVsPrev >= 0 ? '▲' : '▼'} ${pct(Math.abs(projVsPrev))}</span> vs. ${esc(F_MONTH.format(s2d(pms)).split(' ')[0])} (${brl0(prevFull)})`}</span>
+      ${meta ? `<span class="tag-st ${proj >= meta ? 'ok' : 'no'}">${proj >= meta ? '✓ No ritmo para bater a meta' : `✕ Abaixo da meta em ${brl0(meta - proj)}`}</span>` : ''}
+      <span class="note">Acumulado + ${remDays} dia(s) útil(eis) restantes, estimados pela média de cada dia da semana nos últimos 90 dias.</span>`;
+
+    // hoje
+    const expT = exp(wday(t));
+    let last = null; for (const [d, v] of map) if (d < t && (!last || d > last[0])) last = [d, v];
+    $('#p-today').innerHTML = !isWorkday(t) && !todayV
+      ? `<span class="lbl">Hoje</span><span class="mid">Domingo</span><span class="sub">Loja fechada.</span>${last ? `<span class="note">Último dia com movimento: ${esc(F_LONG.format(s2d(last[0])))}, ${brl(last[1])}.</span>` : ''}`
+      : `<span class="lbl">Hoje · ${esc(F_WD.format(s2d(t)).replace('.', ''))}</span>
+         <span class="mid">${todayV ? brl(todayV) : 'Sem lançamento'}</span>
+         <span class="sub">${todayV ? deltaHtml(todayV, expT, `média de ${WD[wday(t)].toLowerCase()} (${brl0(expT)})`) : `Esperado para ${WD[wday(t)].toLowerCase()}: <b>${brl0(expT)}</b>`}</span>
+         ${last ? `<span class="note">Último dia: ${esc(F_LONG.format(s2d(last[0])))}, <b>${brl(last[1])}</b>.</span>` : ''}
+         <a class="btn btn-y btn-sm" href="#lancamentos">Lançar entrada</a>`;
+  }
+  $('#v-painel').addEventListener('click', (e) => { if (e.target.closest('[data-meta]')) openMeta(); });
+
+  // ---------- meta ----------
+  const dlgMeta = $('#dlg-meta');
+  function openMeta() {
+    const mk = todaySP().slice(0, 7), cur = metaFor(mk);
+    $('#meta-t').textContent = 'Meta de ' + monthName(mk + '-01');
+    $('#meta-v').value = cur ? (cur / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '';
+    showErr($('#meta-err'), ''); dlgMeta.showModal(); $('#meta-v').focus();
+  }
+  $('#meta-cancel').addEventListener('click', () => dlgMeta.close());
+  $('#meta-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const raw = $('#meta-v').value.trim(), cents = raw ? parseMoney(raw) : 0;
+    if (!Number.isFinite(cents) || cents < 0) return showErr($('#meta-err'), 'Valor inválido. Exemplo: 350.000,00');
+    try {
+      const r = await api('PUT', '/api/settings', { month: todaySP().slice(0, 7), meta_cents: cents, default: $('#meta-def').checked });
+      S.settings = r.settings; dlgMeta.close(); toast(cents ? 'Meta salva.' : 'Meta removida.'); renderPainel();
+    } catch (x) { showErr($('#meta-err'), x.message); }
+  });
+
+  // ---------- desenho: utilidades ----------
   function barPath(x, y, w, h) {
     if (h <= 0) return '';
     const r = Math.min(4, w / 2, h);
     return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
   }
-  // passo "redondo" do eixo (1, 2, 2,5 ou 5 × 10^n) e no máximo 5 linhas
+  // passo "redondo" do eixo (1, 2, 2,5 ou 5 × 10^n), até 5 linhas
   function niceScale(v) {
     if (v <= 0) return { max: 100, step: 25 };
     const raw = v / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p;
     const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
     return { max: step * Math.ceil(v / step), step };
   }
-  // gráfico de barras genérico: items [{key,label,value,cls,tip}]
-  function barChart(box, items, opt = {}) {
-    const W = Math.max(280, box.clientWidth || 600), H = opt.height || 260;
-    const m = { t: 22, r: 8, b: 26, l: 58 };
-    const iw = W - m.l - m.r, ih = H - m.t - m.b;
-    if (!items.length || !items.some((i) => i.value > 0)) { box.innerHTML = '<div class="empty">Nenhuma entrada neste período.</div>'; return; }
-    const { max, step: tick } = niceScale(Math.max(...items.map((i) => i.value), opt.avg || 0));
-    const y = (v) => m.t + ih - (v / max) * ih;
-    const step = iw / items.length, gap = Math.max(2, Math.min(step * 0.28, 14)), bw = Math.max(1, step - gap);
-    let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(opt.label || '')}">`;
+  function yAxis(s, m, W, y, max, tick) {
     for (let k = 0; k * tick <= max + 1e-9; k++) {
       const v = tick * k, yy = y(v);
-      s += `<line class="${k ? 'gl' : 'base'}" x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}"/>`;
-      s += `<text class="ax" x="${m.l - 8}" y="${yy + 4}" text-anchor="end">${k ? 'R$ ' + compact(v) : '0'}</text>`;
+      s.push(`<line class="${k ? 'gl' : 'base'}" x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}"/>`);
+      s.push(`<text class="ax" x="${m.l - 8}" y="${yy + 4}" text-anchor="end">${k ? 'R$ ' + compact(v) : '0'}</text>`);
     }
-    const every = Math.max(1, Math.ceil(36 / step));
+  }
+  const legend = (box, items) => { box.innerHTML = items.map(([cls, txt]) => `<span class="lg"><i class="sw ${cls}"></i>${esc(txt)}</span>`).join(''); };
+  const empty = (box) => { box.innerHTML = '<div class="empty">Nenhuma entrada neste período.</div>'; };
+
+  // barras: items [{key,label,value,cls,tip,valueLabel,forceLabel}] · opt.line: [valor|null] por barra · opt.avg
+  function barChart(box, items, opt = {}) {
+    const W = Math.max(280, box.clientWidth || 600), H = opt.height || 260;
+    const m = { t: 22, r: 10, b: 26, l: 58 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b;
+    if (!items.length || !items.some((i) => i.value > 0)) return empty(box);
+    const { max, step: tick } = niceScale(Math.max(...items.map((i) => i.value), opt.avg || 0, ...(opt.line || []).filter((v) => v != null)));
+    const y = (v) => m.t + ih - (v / max) * ih;
+    const step = iw / items.length, gap = Math.max(2, Math.min(step * 0.28, 14)), bw = Math.max(1, step - gap);
+    const s = [`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(opt.label || '')}">`];
+    yAxis(s, m, W, y, max, tick);
+    const every = Math.max(1, Math.ceil(38 / step));
     items.forEach((it, i) => {
       const x = m.l + i * step + gap / 2;
-      s += `<path class="b ${it.cls || ''}" data-i="${i}" d="${barPath(x, y(it.value), bw, m.t + ih - y(it.value))}"/>`;
-      if (it.label && (i % every === 0 || it.forceLabel)) s += `<text class="ax" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${esc(it.label)}</text>`;
-      if (it.valueLabel) s += `<text class="lbl-v" x="${x + bw / 2}" y="${y(it.value) - 6}" text-anchor="middle">${esc(it.valueLabel)}</text>`;
+      s.push(`<path class="b ${it.cls || ''}" data-i="${i}" d="${barPath(x, y(it.value), bw, m.t + ih - y(it.value))}"/>`);
+      if (it.label && (i % every === 0 || it.forceLabel)) s.push(`<text class="ax" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${esc(it.label)}</text>`);
+      if (it.valueLabel) s.push(`<text class="lbl-v" x="${x + bw / 2}" y="${y(it.value) - 6}" text-anchor="middle">${esc(it.valueLabel)}</text>`);
     });
     if (opt.avg) {
       const ya = y(opt.avg);
-      s += `<line class="avg" x1="${m.l}" x2="${W - m.r}" y1="${ya}" y2="${ya}"/>`;
-      s += `<text class="avg-l" x="${W - m.r}" y="${ya - 6}" text-anchor="end">${esc(opt.avgLabel)}</text>`;
+      s.push(`<line class="avg" x1="${m.l}" x2="${W - m.r}" y1="${ya}" y2="${ya}"/>`);
+      s.push(`<text class="avg-l" x="${m.l + 6}" y="${ya - 6}">${esc(opt.avgLabel)}</text>`);
     }
-    // áreas de toque maiores que a barra
-    items.forEach((it, i) => { s += `<rect class="hit" data-i="${i}" x="${m.l + i * step}" y="${m.t}" width="${step}" height="${ih}"/>`; });
-    s += '</svg>';
-    box.innerHTML = s;
-    const svg = box.firstChild;
+    if (opt.line) {
+      let d = '';
+      opt.line.forEach((v, i) => { if (v == null) return; const x = m.l + i * step + step / 2; d += `${d ? 'L' : 'M'}${x.toFixed(1)},${y(v).toFixed(1)}`; });
+      if (d) s.push(`<path class="ln ma" d="${d}"/>`);
+    }
+    items.forEach((it, i) => s.push(`<rect class="hit" data-i="${i}" x="${m.l + i * step}" y="${m.t}" width="${step}" height="${ih}"/>`));
+    s.push('</svg>');
+    box.innerHTML = s.join('');
+    hoverBars(box.firstChild, items);
+  }
+  function hoverBars(svg, items) {
     let last = null;
     const over = (ev) => {
       const h = ev.target.closest('.hit'); if (!h) return;
@@ -295,89 +415,207 @@
     svg.addEventListener('pointerleave', () => { hideTip(); $$('.b.hov', svg).forEach((b) => b.classList.remove('hov')); last = null; });
   }
 
-  function drawDaily(rows) {
+  // ---------- Entradas por dia (ou semana) + média móvel ----------
+  function drawDaily(rows, days, avgDay) {
     const box = $('#c-daily');
     const span = daysBetween(P.from, P.to) + 1;
-    const days = byDay(rows);
-    let items = [], avg = 0, title;
+    let items = [], avg = 0, title, line = [], maLbl;
     if (span <= 93) {
-      title = 'Entradas por dia';
+      title = 'Entradas por dia'; maLbl = 'Média móvel (últimos 7 dias com movimento)';
       let best = 0; for (const v of days.values()) best = Math.max(best, v);
+      const hist = []; // valores de dias com movimento, inclusive antes do período, para a média móvel começar certa
+      const before = [...byDay(inRange(S.all, addDays(P.from, -20), addDays(P.from, -1)))].sort().map(([, v]) => v);
+      hist.push(...before.slice(-6));
       for (let d = P.from; d <= P.to; d = addDays(d, 1)) {
-        const v = days.get(d) || 0, wd = s2d(d).getUTCDay();
+        const v = days.get(d) || 0;
+        if (v) hist.push(v);
+        line.push(v && hist.length >= 3 ? hist.slice(-7).reduce((a, b) => a + b, 0) / Math.min(7, hist.length) : null);
+        const diff = avgDay ? (v - avgDay) / avgDay : 0;
         items.push({
-          key: d, value: v, label: span <= 40 ? String(+d.slice(8)) : fmtShort(d), cls: v && v === best ? 'hi' : '',
-          tip: `<small>${esc(cap(F_LONG.format(s2d(d))))}</small><b>${v ? brl(v) : 'Sem entradas'}</b>${v ? `<small>${rows.filter((r) => r.date === d).length} lançamento(s)</small>` : (wd === 0 ? '<small>Domingo · loja fechada</small>' : '')}`,
+          key: d, value: v, label: span <= 40 ? String(+d.slice(8)) : fmtShort(d), cls: v && v === best ? 'hi' : 'lt',
+          tip: `<small>${esc(cap(F_LONG.format(s2d(d))))}</small><b>${v ? brl(v) : 'Sem entradas'}</b>${v ? `<small>${signPct(diff)} vs. média do período · ${rows.filter((r) => r.date === d).length} lançamento(s)</small>` : (wday(d) === 0 ? '<small>Domingo · loja fechada</small>' : '')}`,
         });
       }
-      avg = days.size ? sum(rows) / days.size : 0;
+      avg = avgDay;
     } else {
-      title = 'Entradas por semana';
+      title = 'Entradas por semana'; maLbl = 'Média móvel (4 semanas)';
       const wk = new Map();
-      const monday = (d) => addDays(d, -((s2d(d).getUTCDay() + 6) % 7));
+      const monday = (d) => addDays(d, -((wday(d) + 6) % 7));
       for (const [d, v] of days) { const k = monday(d); wk.set(k, (wk.get(k) || 0) + v); }
       let best = 0; for (const v of wk.values()) best = Math.max(best, v);
+      const hist = [];
       for (let k = monday(P.from); k <= P.to; k = addDays(k, 7)) {
-        const v = wk.get(k) || 0, end = addDays(k, 5);
-        items.push({ key: k, value: v, label: fmtShort(k), cls: v && v === best ? 'hi' : '', tip: `<small>Semana de ${fmtShort(k)} a ${fmtShort(end)}</small><b>${brl(v)}</b>` });
+        const v = wk.get(k) || 0; if (v) hist.push(v);
+        line.push(v && hist.length >= 2 ? hist.slice(-4).reduce((a, b) => a + b, 0) / Math.min(4, hist.length) : null);
+        items.push({ key: k, value: v, label: fmtShort(k), cls: v && v === best ? 'hi' : 'lt', tip: `<small>Semana de ${fmtShort(k)} a ${fmtShort(addDays(k, 5))}</small><b>${brl(v)}</b>` });
       }
       const nz = items.filter((i) => i.value);
       avg = nz.length ? nz.reduce((t, i) => t + i.value, 0) / nz.length : 0;
     }
     $('#c-daily-t').textContent = title;
-    barChart(box, items, { avg, avgLabel: 'Média ' + brl0(avg), label: title, height: 280 });
+    legend($('#l-daily'), [['lt', span <= 93 ? 'Entrada do dia' : 'Entrada da semana'], ['hi', 'Maior do período'], ['ma', maLbl], ['avg', 'Média do período']]);
+    barChart(box, items, { avg, avgLabel: 'Média ' + brl0(avg), label: title, height: 300, line });
 
-    // tabela equivalente
     const tb = $('#t-daily');
     const withData = items.filter((i) => i.value).reverse();
     tb.innerHTML = withData.length ? `<table><thead><tr><th>${span <= 93 ? 'Dia' : 'Semana de'}</th><th class="num">Total</th><th class="num">vs. média</th></tr></thead><tbody>${
-      withData.map((i) => `<tr><td>${span <= 93 ? esc(cap(F_LONG.format(s2d(i.key)))) : fmtDate(i.key)}</td><td class="num">${brl(i.value)}</td><td class="num">${avg ? (i.value >= avg ? '+' : '−') + pct(Math.abs(i.value - avg) / avg) : ''}</td></tr>`).join('')
+      withData.map((i) => `<tr><td>${span <= 93 ? esc(cap(F_LONG.format(s2d(i.key)))) : fmtDate(i.key)}</td><td class="num">${brl(i.value)}</td><td class="num">${avg ? signPct((i.value - avg) / avg) : ''}</td></tr>`).join('')
     }</tbody></table>` : '<div class="empty">Nenhuma entrada neste período.</div>';
   }
   $('#toggle-table').addEventListener('click', (e) => {
-    const t = $('#t-daily'), c = $('#c-daily'); const show = t.hidden;
-    t.hidden = !show; c.hidden = show; e.target.textContent = show ? 'Ver gráfico' : 'Ver tabela';
+    const t = $('#t-daily'), c = $('#c-daily'), l = $('#l-daily'); const show = t.hidden;
+    t.hidden = !show; c.hidden = show; l.hidden = show; e.target.textContent = show ? 'Ver gráfico' : 'Ver tabela';
   });
 
-  function drawMonthly(all) {
-    const end = monthStart(P.to), start = addMonths(end, -11);
-    const mt = new Map(); for (const r of all) { const k = monthStart(r.date); mt.set(k, (mt.get(k) || 0) + r.amount_cents); }
-    const items = [];
-    const selFrom = monthStart(P.from);
-    let max = 0;
-    for (let k = start; k <= end; k = addMonths(k, 1)) max = Math.max(max, mt.get(k) || 0);
-    for (let k = start; k <= end; k = addMonths(k, 1)) {
-      const v = mt.get(k) || 0, sel = k >= selFrom && k <= end;
-      const dc = byDay(all.filter((r) => r.date.startsWith(k.slice(0, 7)))).size;
-      const lbl = monShort(k) + (k.slice(5, 7) === '01' || k === start ? ' ' + k.slice(2, 4) : '');
-      items.push({
-        key: k, value: v, label: lbl, forceLabel: true, cls: sel ? '' : 'dim',
-        valueLabel: v && (sel || v === max) ? compact(v) : '',
-        tip: `<small>${esc(monthName(k))}</small><b>${brl(v)}</b>${dc ? `<small>${dc} dias com movimento · média ${brl0(v / dc)}</small>` : ''}`,
-      });
+  // ---------- Ritmo do mês: acumulado dia a dia ----------
+  function drawPace(map) {
+    const box = $('#c-pace');
+    const ms = monthStart(P.to), pms = addMonths(ms, -1);
+    const cutoff = P.to < todaySP() ? P.to : todaySP();
+    const cum = (start, endDay) => { const out = []; let acc = 0; const last = +monthEnd(start).slice(8); for (let d = 1; d <= last; d++) { const k = start.slice(0, 8) + String(d).padStart(2, '0'); if (endDay && k > endDay) break; acc += map.get(k) || 0; out.push([d, acc]); } return out; };
+    const cur = cum(ms, monthEnd(ms) < cutoff ? null : cutoff);
+    const prev = cum(pms);
+    // média dos 3 meses anteriores, dia a dia
+    const avg3 = []; const bases = [1, 2, 3].map((k) => cum(addMonths(ms, -k))).filter((c) => c.at(-1)?.[1] > 0);
+    for (let d = 1; d <= 31; d++) { const vs = bases.map((c) => (c[Math.min(d, c.length) - 1] || [0, 0])[1]); if (bases.length) avg3.push([d, vs.reduce((a, b) => a + b, 0) / bases.length]); }
+    const meta = metaFor(ms.slice(0, 7));
+    const mName = (s) => F_MONTH.format(s2d(s)).split(' ')[0];
+    $('#h-pace').textContent = `Acumulado de ${mName(ms)} dia a dia`;
+    const series = [
+      { name: cap(mName(ms)), cls: 'cur', pts: cur },
+      { name: cap(mName(pms)), cls: 'prev', pts: prev },
+      ...(bases.length ? [{ name: `Média de ${bases.length} mes${bases.length > 1 ? 'es' : ''} anteriores`, cls: 'avg3', pts: avg3 }] : []),
+    ];
+    legend($('#l-pace'), [...series.map((x) => [x.cls, x.name]), ...(meta ? [['meta', 'Meta ' + brl0(meta)]] : [])]);
+    if (!cur.at(-1)?.[1] && !prev.at(-1)?.[1]) return empty(box);
+
+    const W = Math.max(280, box.clientWidth || 500), H = 280, m = { t: 18, r: 64, b: 26, l: 58 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b;
+    const { max, step: tick } = niceScale(Math.max(meta, ...series.map((x) => x.pts.at(-1)?.[1] || 0)));
+    const x = (d) => m.l + ((d - 1) / 30) * iw, y = (v) => m.t + ih - (v / max) * ih;
+    const s = [`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Ritmo do mês">`];
+    yAxis(s, m, W, y, max, tick);
+    for (const d of [1, 5, 10, 15, 20, 25, 31]) s.push(`<text class="ax" x="${x(d)}" y="${H - 8}" text-anchor="middle">${d}</text>`);
+    if (meta) { s.push(`<line class="metaln" x1="${m.l}" x2="${W - m.r}" y1="${y(meta)}" y2="${y(meta)}"/>`); s.push(`<text class="avg-l" x="${m.l + 6}" y="${y(meta) - 6}">Meta ${esc(brl0(meta))}</text>`); }
+    const ends = [];
+    for (const se of [...series].reverse()) {
+      if (!se.pts.length) continue;
+      s.push(`<path class="ln ${se.cls}" d="${se.pts.map(([d, v], i) => `${i ? 'L' : 'M'}${x(d).toFixed(1)},${y(v).toFixed(1)}`).join('')}"/>`);
+      const [ld, lv] = se.pts.at(-1);
+      if (se.cls !== 'avg3') { s.push(`<circle class="dot ${se.cls}" cx="${x(ld)}" cy="${y(lv)}" r="4.5"/>`); ends.push({ x: x(ld) + 8, y: y(lv) + 4, t: compact(lv), cls: se.cls }); }
     }
-    barChart($('#c-month'), items, { label: 'Total por mês', height: 240 });
+    // afasta rótulos que ficariam um em cima do outro
+    ends.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) if (Math.abs(ends[i].x - ends[i - 1].x) < 60 && ends[i].y - ends[i - 1].y < 15) ends[i].y = ends[i - 1].y + 15;
+    for (const e of ends) s.push(`<text class="end-l ${e.cls}" x="${e.x}" y="${e.y}">${esc(e.t)}</text>`);
+    s.push(`<line class="xh" id="pace-xh" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" visibility="hidden"/>`);
+    s.push(`<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}"/>`);
+    s.push('</svg>');
+    box.innerHTML = s.join('');
+    const svg = box.firstChild, xh = $('#pace-xh', svg);
+    const move = (ev) => {
+      const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * (W / r.width);
+      const d = Math.max(1, Math.min(31, Math.round(((px - m.l) / iw) * 30 + 1)));
+      xh.setAttribute('x1', x(d)); xh.setAttribute('x2', x(d)); xh.setAttribute('visibility', 'visible');
+      const lines = series.map((se) => { const p = se.pts.find(([dd]) => dd === d); return p ? `<span class="tl"><i class="sw ${se.cls}"></i>${esc(se.name)}: <b class="inl">${brl0(p[1])}</b></span>` : ''; }).join('');
+      showTip(`<small>Até o dia ${d}</small>${lines}`, ev);
+    };
+    svg.addEventListener('pointermove', move); svg.addEventListener('pointerdown', move);
+    svg.addEventListener('pointerleave', () => { hideTip(); xh.setAttribute('visibility', 'hidden'); });
   }
 
+  // ---------- Total por mês ----------
+  function drawMonthly(map) {
+    const end = monthStart(P.to), start = addMonths(end, -11), selFrom = monthStart(P.from);
+    const mt = new Map(), dc = new Map();
+    for (const [d, v] of map) { const k = monthStart(d); mt.set(k, (mt.get(k) || 0) + v); dc.set(k, (dc.get(k) || 0) + 1); }
+    let first = start; while (first < end && !mt.get(first)) first = addMonths(first, 1); // começa no primeiro mês com dados
+    const items = []; let max = 0;
+    for (let k = first; k <= end; k = addMonths(k, 1)) max = Math.max(max, mt.get(k) || 0);
+    for (let k = first; k <= end; k = addMonths(k, 1)) {
+      const v = mt.get(k) || 0, sel = k >= selFrom && k <= end, n = dc.get(k) || 0;
+      const prevV = mt.get(addMonths(k, -1)) || 0;
+      items.push({
+        key: k, value: v, label: monShort(k) + (k.slice(5, 7) === '01' || k === first ? ' ' + k.slice(2, 4) : ''), forceLabel: true, cls: sel ? '' : 'dim',
+        valueLabel: v && (sel || v === max) ? compact(v) : '',
+        tip: `<small>${esc(monthName(k))}</small><b>${brl(v)}</b>${n ? `<small>${n} dias · média ${brl0(v / n)}/dia${prevV ? ` · ${signPct((v - prevV) / prevV)} vs. mês anterior` : ''}</small>` : ''}`,
+      });
+    }
+    barChart($('#c-month'), items, { label: 'Total por mês', height: 280 });
+  }
+
+  // ---------- Calendário (mapa de calor) ----------
+  const HEAT = ['h1', 'h2', 'h3', 'h4', 'h5'];
+  function drawHeat(map) {
+    const box = $('#c-heat');
+    const endD = P.to, startM = [monthStart(P.from), addMonths(monthStart(endD), -5)].sort()[0];
+    const monday = (d) => addDays(d, -((wday(d) + 6) % 7));
+    const start = monday(startM);
+    const vals = daysIn(map, startM, endD).map(([, v]) => v).sort((a, b) => a - b);
+    $('#h-heat').textContent = `${monthName(startM)} a ${monthName(monthStart(endD))} · cada quadrado é um dia`;
+    if (!vals.length) return empty(box);
+    const q = [0.2, 0.4, 0.6, 0.8].map((p) => vals[Math.min(vals.length - 1, Math.floor(p * vals.length))]);
+    const lvl = (v) => (v <= q[0] ? 0 : v <= q[1] ? 1 : v <= q[2] ? 2 : v <= q[3] ? 3 : 4);
+    const weeks = Math.ceil((daysBetween(start, endD) + 1) / 7);
+    const rowsWD = [1, 2, 3, 4, 5, 6]; // seg a sáb
+    const W = Math.max(280, box.clientWidth || 800), lw = 34, top = 18;
+    const cell = Math.max(10, Math.min(34, Math.floor((W - lw) / weeks) - 4)), g = 4;
+    const H = top + rowsWD.length * (cell + g) + 4;
+    const s = [`<svg viewBox="0 0 ${Math.min(W, lw + weeks * (cell + g))} ${H}" width="${Math.min(W, lw + weeks * (cell + g))}" height="${H}" role="img" aria-label="Calendário de entradas">`];
+    rowsWD.forEach((w, r) => { if (r % 2 === 0 || cell >= 16) s.push(`<text class="ax" x="${lw - 6}" y="${top + r * (cell + g) + cell * 0.72}" text-anchor="end">${WD[w].slice(0, 3)}</text>`); });
+    for (let md = startM; md <= endD; md = addMonths(md, 1)) {
+      const c = Math.floor(daysBetween(start, monday(md)) / 7) + (wday(md) === 0 ? 1 : 0);
+      s.push(`<text class="ax mo" x="${lw + c * (cell + g)}" y="11">${esc(monShort(md))}</text>`);
+    }
+    const cells = [];
+    for (let c = 0; c < weeks; c++) {
+      const wk = addDays(start, c * 7);
+      for (let r = 0; r < 6; r++) {
+        const d = addDays(wk, r);
+        if (d > endD) continue;
+        if (d < startM) continue;
+        const v = map.get(d) || 0, inSel = d >= P.from && d <= P.to;
+        const cls = v ? HEAT[lvl(v)] : 'h0';
+        cells.push({ d, v });
+        s.push(`<rect class="hc ${cls}${inSel ? '' : ' out'}" data-i="${cells.length - 1}" x="${lw + c * (cell + g)}" y="${top + r * (cell + g)}" width="${cell}" height="${cell}" rx="2"/>`);
+      }
+    }
+    s.push('</svg>');
+    const rng = [`até ${compact(q[0])}`, `${compact(q[0])}–${compact(q[1])}`, `${compact(q[1])}–${compact(q[2])}`, `${compact(q[2])}–${compact(q[3])}`, `acima de ${compact(q[3])}`];
+    box.innerHTML = `<div class="heat-wrap">${s.join('')}</div><div class="heat-leg"><span class="muted">Menos</span>${HEAT.map((h, i) => `<span class="hl" title="R$ ${rng[i]}"><i class="sw ${h}"></i><small>${rng[i]}</small></span>`).join('')}<span class="muted">Mais</span><span class="hl"><i class="sw h0"></i><small>sem movimento</small></span></div>`;
+    const svg = $('svg', box);
+    svg.addEventListener('pointermove', (ev) => {
+      const el = ev.target.closest('.hc'); if (!el) return hideTip();
+      const { d, v } = cells[+el.dataset.i];
+      showTip(`<small>${esc(cap(F_LONG.format(s2d(d))))}</small><b>${v ? brl(v) : 'Sem entradas'}</b>`, ev);
+    });
+    svg.addEventListener('pointerleave', hideTip);
+  }
+
+  // ---------- barras horizontais ----------
   function hbars(box, list, fmtV) {
-    if (!list.length) { box.innerHTML = '<div class="empty">Nenhuma entrada neste período.</div>'; return; }
+    if (!list.length) return empty(box);
     const max = Math.max(...list.map((x) => x.v));
     box.innerHTML = list.map((x, i) => `<div class="hb${x.top ? ' top' : ''}" data-i="${i}"><span class="n">${esc(x.n)}</span><span class="t"><span class="f"></span></span><span class="v">${fmtV(x)}</span></div>`).join('');
     $$('.hb', box).forEach((el, i) => { $('.f', el).style.width = (max ? (list[i].v / max) * 100 : 0) + '%'; });
     box.onpointermove = (ev) => { const el = ev.target.closest('.hb'); if (el) showTip(list[+el.dataset.i].tip, ev); };
     box.onpointerleave = hideTip;
   }
-
   function drawWeekday(days) {
     const acc = Array.from({ length: 7 }, () => ({ t: 0, n: 0 }));
-    for (const [d, v] of days) { const w = s2d(d).getUTCDay(); acc[w].t += v; acc[w].n++; }
-    const order = [1, 2, 3, 4, 5, 6, 0].filter((w) => acc[w].n);
-    const list = order.map((w) => ({ n: WD[w], v: acc[w].t / acc[w].n, cnt: acc[w].n }));
-    const top = Math.max(0, ...list.map((x) => x.v));
-    list.forEach((x) => { x.top = x.v === top; x.tip = `<small>${x.n}</small><b>${brl(x.v)}</b><small>média de ${x.cnt} dia(s)</small>`; });
+    for (const [d, v] of days) { const w = wday(d); acc[w].t += v; acc[w].n++; }
+    const list = [1, 2, 3, 4, 5, 6, 0].filter((w) => acc[w].n).map((w) => ({ n: WD[w], v: acc[w].t / acc[w].n, cnt: acc[w].n }));
+    const top = Math.max(0, ...list.map((x) => x.v)), avg = list.length ? list.reduce((a, x) => a + x.v, 0) / list.length : 0;
+    list.forEach((x) => { x.top = x.v === top; x.tip = `<small>${x.n}</small><b>${brl(x.v)}</b><small>média de ${x.cnt} dia(s) · ${signPct((x.v - avg) / avg)} vs. média dos dias</small>`; });
     hbars($('#c-week'), list, (x) => brl0(x.v));
   }
-
+  function drawPhase(days) {
+    const ph = [['Início (dias 1 a 10)', 1, 10], ['Meio (dias 11 a 20)', 11, 20], ['Fim (dia 21 em diante)', 21, 31]];
+    const list = ph.map(([n, a, b]) => { const v = [...days].filter(([d]) => +d.slice(8) >= a && +d.slice(8) <= b).map(([, x]) => x); return { n, v: v.length ? v.reduce((p, c) => p + c, 0) / v.length : 0, cnt: v.length }; }).filter((x) => x.cnt);
+    const top = Math.max(0, ...list.map((x) => x.v));
+    list.forEach((x) => { x.top = x.v === top; x.tip = `<small>${x.n}</small><b>${brl(x.v)} por dia</b><small>${x.cnt} dia(s) com movimento</small>`; });
+    hbars($('#c-phase'), list, (x) => brl0(x.v));
+  }
   function drawMethods(rows) {
     const m = new Map(); for (const r of rows) m.set(r.method, (m.get(r.method) || 0) + r.amount_cents);
     const total = sum(rows);
@@ -387,6 +625,55 @@
     hbars(box, list, (x) => `${brl0(x.v)}<small>${pct(x.v / total)}</small>`);
     const unknown = m.get('Não informado') || 0;
     if (total && unknown / total > 0.5) box.insertAdjacentHTML('beforeend', '<p class="note-box">Os dias importados da planilha não têm a forma de pagamento. A partir dos novos lançamentos, a divisão entre dinheiro, Pix e cartão aparece aqui.</p>');
+  }
+
+  // ---------- Maiores dias ----------
+  function drawTop(days, avg) {
+    const list = [...days].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const box = $('#c-top');
+    if (!list.length) { box.innerHTML = '<li class="empty">Nenhuma entrada neste período.</li>'; return; }
+    const max = list[0][1];
+    box.innerHTML = list.map(([d, v], i) => `<li><span class="rk">${i + 1}</span><span class="rd"><b>${fmtDate(d)}</b><small>${esc(cap(F_WD.format(s2d(d)).replace('.', '')))}</small></span><span class="rb"><span class="f"></span></span><span class="rv"><b>${brl0(v)}</b><small>${avg ? signPct((v - avg) / avg) + ' vs. média' : ''}</small></span></li>`).join('');
+    $$('li', box).forEach((li, i) => { $('.f', li).style.width = (list[i][1] / max) * 100 + '%'; });
+  }
+
+  // ---------- Destaques automáticos ----------
+  function drawInsights(map, days, avg, total, prevTotal) {
+    const out = [];
+    const arr = [...days];
+    if (arr.length) {
+      // dia da semana mais forte e mais fraco
+      const acc = Array.from({ length: 7 }, () => ({ t: 0, n: 0 }));
+      for (const [d, v] of arr) { const w = wday(d); acc[w].t += v; acc[w].n++; }
+      const wl = acc.map((a, w) => ({ w, v: a.n ? a.t / a.n : 0, n: a.n })).filter((x) => x.n >= 4).sort((a, b) => b.v - a.v);
+      if (wl.length >= 2) out.push(['wd', `<b>${WD[wl[0].w]}</b> é o dia mais forte (média ${brl0(wl[0].v)}), ${pct((wl[0].v - wl.at(-1).v) / wl.at(-1).v)} acima de <b>${WD[wl.at(-1).w].toLowerCase()}</b>, o mais fraco.`]);
+      // concentração nos maiores dias
+      if (arr.length >= 10) {
+        const top5 = [...arr].sort((a, b) => b[1] - a[1]).slice(0, 5).reduce((t, [, v]) => t + v, 0);
+        out.push(['conc', `Os <b>5 maiores dias</b> somaram <b>${pct(top5 / total)}</b> das entradas do período.`]);
+      }
+      // dias fora da curva
+      const big = arr.filter(([, v]) => v >= avg * 2);
+      if (big.length) out.push(['peak', `<b>${big.length} dia${big.length > 1 ? 's' : ''}</b> com mais que o dobro da média: ${big.sort((a, b) => b[1] - a[1]).slice(0, 3).map(([d, v]) => `${fmtShort(d)} (${brl0(v)})`).join(', ')}${big.length > 3 ? ' e outros' : ''}. Vale lembrar o que vendeu nesses dias.`]);
+      // fase do mês
+      const ph = [[1, 10], [11, 20], [21, 31]].map(([a, b]) => { const v = arr.filter(([d]) => +d.slice(8) >= a && +d.slice(8) <= b).map(([, x]) => x); return v.length ? v.reduce((p, c) => p + c, 0) / v.length : 0; });
+      if (ph[0] && ph[2]) { const x = (ph[2] - ph[0]) / ph[0]; if (Math.abs(x) >= 0.08) out.push(['phase', `O <b>fim do mês</b> rende ${pct(Math.abs(x))} ${x > 0 ? 'mais' : 'menos'} por dia que o início.`]); }
+    }
+    // melhor mês e crescimento
+    const mt = new Map(), dc = new Map(); for (const [d, v] of map) { const k = d.slice(0, 7); mt.set(k, (mt.get(k) || 0) + v); dc.set(k, (dc.get(k) || 0) + 1); }
+    const curMonth = todaySP().slice(0, 7);
+    const full = [...mt].filter(([k]) => k < curMonth && dc.get(k) >= 15);
+    if (full.length) {
+      const bm = full.sort((a, b) => b[1] - a[1])[0];
+      out.push(['best', `Melhor mês até agora: <b>${esc(monthName(bm[0] + '-01'))}</b>, com ${brl0(bm[1])}.`]);
+      const ord = [...full].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+      if (ord.length >= 3) {
+        const f = ord[0], l = ord.at(-1), fa = f[1] / dc.get(f[0]), la = l[1] / dc.get(l[0]);
+        out.push(['grow', `A média diária foi de ${brl0(fa)} em ${esc(monthName(f[0] + '-01').split(' ')[0].toLowerCase())} para <b>${brl0(la)}</b> em ${esc(monthName(l[0] + '-01').split(' ')[0].toLowerCase())} (${signPct((la - fa) / fa)}).`]);
+      }
+    }
+    if (prevTotal && total) { const x = (total - prevTotal) / prevTotal; out.push([x >= 0 ? 'up' : 'down', `O período ${x >= 0 ? 'cresceu' : 'caiu'} <b>${pct(Math.abs(x))}</b> em relação ao período anterior.`]); }
+    $('#c-ins').innerHTML = out.length ? out.map(([k, h]) => `<li class="in-${k}">${h}</li>`).join('') : '<li class="empty">Lance mais dias para ver os destaques.</li>';
   }
 
   let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'painel' && S.all) renderPainel(); }, 150); });
