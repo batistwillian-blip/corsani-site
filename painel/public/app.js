@@ -554,6 +554,11 @@
   $('#imp-file').addEventListener('change', async (e) => {
     const f = e.target.files[0]; impRows = []; $('#imp-go').disabled = true; showErr($('#imp-err'), '');
     if (!f) { $('#imp-preview').innerHTML = ''; return; }
+    const head = new Uint8Array(await f.slice(0, 2).arrayBuffer());
+    if (/\.xls[xm]?$/i.test(f.name) || (head[0] === 0x50 && head[1] === 0x4b)) {
+      $('#imp-preview').innerHTML = '<p class="err">Esse arquivo é do Excel (.xlsx). Abra a planilha no Excel e use <b>Arquivo → Salvar como → CSV (separado por ponto e vírgula)</b>, ou escolha o arquivo .csv já preparado.</p>';
+      return;
+    }
     const { rows, errors } = parseCsv(await readText(f));
     impRows = rows;
     const months = new Map(); for (const r of rows) { const k = monthStart(r.date); const a = months.get(k) || { t: 0, n: 0 }; a.t += r.amount_cents; a.n++; months.set(k, a); }
