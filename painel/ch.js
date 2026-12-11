@@ -47,14 +47,27 @@ const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Pa
 const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
 const dateOnly = (v) => (v ? String(v).slice(0, 10) : null);
 
+function privateHost() {
+  try { const h = new URL(CFG.url).hostname; return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h); } catch { return false; }
+}
 async function fetchPagar(from, to) {
+  if (privateHost()) throw new Error('O CH_URL usa um endereço interno da loja (localhost, 192.168…, 10.…). O servidor do painel fica fora da loja e precisa do IP externo ou de um domínio.');
   const url = `${CFG.url}/datasnap/rest/TCHAPI/Pagar/${CFG.cnpj}/${encodeURIComponent(CFG.empresa)}/${chDate(from)}/${chDate(to)}`;
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 30000);
   let res;
   try {
     res = await fetch(url, { headers: { 'X-Token': CFG.token, 'X-ChaveEmpresa': CFG.empresa, Accept: 'application/json' }, signal: ctrl.signal });
   } catch (e) {
-    throw new Error(e.name === 'AbortError' ? 'O servidor do CH não respondeu em 30 segundos.' : `Não foi possível conectar ao servidor do CH (${e.cause?.code || e.message}).`);
+    const code = e.cause?.code || '';
+    const host = (() => { try { return new URL(CFG.url).host; } catch { return CFG.url; } })();
+    const why = {
+      UND_ERR_CONNECT_TIMEOUT: `ninguém respondeu em ${host}. A porta não está aberta para a internet (roteador ou firewall da loja), o endereço está errado ou o CHServerWeb está desligado`,
+      ECONNREFUSED: `o endereço ${host} existe, mas recusou a conexão. O CHServerWeb não está rodando nessa porta ou o firewall do servidor está bloqueando`,
+      ENOTFOUND: `o endereço ${host} não existe. Confira o CH_URL`,
+      EHOSTUNREACH: `não há caminho até ${host}. Confira se o endereço é o IP externo, e não um IP interno da loja (192.168…)`,
+      ECONNRESET: `a conexão com ${host} caiu no meio. Se o CH usa HTTPS, confira se o CH_URL começa com https://`,
+    }[code];
+    throw new Error(e.name === 'AbortError' ? 'O servidor do CH não respondeu em 30 segundos.' : `Não foi possível conectar ao CH: ${why || (code || e.message)}.`);
   } finally { clearTimeout(timer); }
   const text = await res.text();
   if (res.status === 401 || res.status === 403) throw new Error('O CH recusou o token (X-Token). Confira o token gerado em CHServer > Configurações > Integrador BI.');
