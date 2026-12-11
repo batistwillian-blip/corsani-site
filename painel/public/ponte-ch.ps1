@@ -1,0 +1,118 @@
+﻿# =====================================================================
+#  Ponte CH -> Painel Corsani (contas a pagar)
+#
+#  Roda no servidor da loja. Le o contas a pagar no CH (Integrador BI),
+#  na rede interna, e ENVIA para o painel por HTTPS. Nenhuma porta da
+#  loja precisa ficar aberta para a internet.
+#
+#  Instalacao:
+#   1. Copie este arquivo para C:\CorsaniPonte\ponte-ch.ps1
+#   2. Preencha as 3 linhas de CONFIGURACAO abaixo e salve.
+#   3. Rode uma vez (PowerShell como administrador):
+#        powershell -ExecutionPolicy Bypass -File C:\CorsaniPonte\ponte-ch.ps1
+#      Na primeira vez ele cria a chave da ponte e mostra o que colar
+#      no Easypanel (CH_PUSH_KEY). Depois de Implantar, rode de novo.
+#   4. Agende para rodar a cada 15 minutos (comando no final da tela).
+# =====================================================================
+
+# ---------------- CONFIGURACAO ----------------
+$ChToken   = 'COLE_AQUI_O_TOKEN_DO_INTEGRADOR_BI'   # CHServer > Configuracoes > Integrador BI
+$Cnpj      = '00.000.000/0000-00'                    # CNPJ da estrutura principal
+$Empresa   = '1'                                     # chave da empresa no CH
+$ChUrl     = 'http://localhost:8080'                 # CHServerWeb neste servidor
+$PainelUrl = 'https://painel.corsani.com.br'
+# ----------------------------------------------
+
+$ErrorActionPreference = 'Stop'
+$Pasta    = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ArqChave = Join-Path $Pasta 'chave-ponte.txt'
+$ArqLog   = Join-Path $Pasta 'ponte-ch.log'
+$DiasAtras = 180; $DiasFrente = 365; $Bloco = 62
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
+
+function Log($msg) {
+  $linha = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $msg
+  Write-Host $linha
+  try {
+    Add-Content -Path $ArqLog -Value $linha -Encoding UTF8
+    $l = Get-Content $ArqLog -ErrorAction SilentlyContinue
+    if ($l.Count -gt 2000) { $l | Select-Object -Last 1000 | Set-Content $ArqLog -Encoding UTF8 }
+  } catch { }
+}
+
+# ---------- chave da ponte (criada uma unica vez) ----------
+if (-not (Test-Path $ArqChave)) {
+  $bytes = New-Object byte[] 32
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $nova = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+  [IO.File]::WriteAllText($ArqChave, $nova, $Utf8)
+  Write-Host ''
+  Write-Host '=================================================================' -ForegroundColor Yellow
+  Write-Host ' Chave da ponte criada em' $ArqChave -ForegroundColor Yellow
+  Write-Host ''
+  Write-Host ' No Easypanel: projeto corsani > app painel > Ambiente, adicione:'
+  Write-Host ''
+  Write-Host "   CH_PUSH_KEY=$nova" -ForegroundColor Green
+  Write-Host ''
+  Write-Host ' Salve, clique em Implantar e rode este script de novo.'
+  Write-Host ' Nao compartilhe esta chave (nao mande por WhatsApp/e-mail).'
+  Write-Host '=================================================================' -ForegroundColor Yellow
+  exit 0
+}
+$Chave = ([IO.File]::ReadAllText($ArqChave)).Trim()
+
+function Enviar($json) {
+  $r = Invoke-WebRequest -Uri ($PainelUrl.TrimEnd('/') + '/api/ch/push') -Method Post -UseBasicParsing -TimeoutSec 120 `
+        -Headers @{ Authorization = "Bearer $Chave" } -ContentType 'application/json; charset=utf-8' -Body $Utf8.GetBytes($json)
+  return $Utf8.GetString($r.RawContentStream.ToArray())
+}
+function MsgDoErro($e) {
+  $m = $e.Exception.Message
+  if ($e.ErrorDetails -and $e.ErrorDetails.Message) {
+    try { $m = ($e.ErrorDetails.Message | ConvertFrom-Json).error } catch { $m = $e.ErrorDetails.Message }
+  }
+  return $m
+}
+
+try {
+  if ($ChToken -like 'COLE_AQUI*') { throw 'Preencha o token do Integrador BI no topo do script (ChToken).' }
+  $CnpjNum = ($Cnpj -replace '\D', '')
+  if ($CnpjNum.Length -ne 14) { throw 'CNPJ invalido no topo do script (precisa ter 14 numeros).' }
+
+  $hoje = (Get-Date).Date
+  $de = $hoje.AddDays(-$DiasAtras); $ate = $hoje.AddDays($DiasFrente)
+  $inv = [Globalization.CultureInfo]::InvariantCulture
+  $partes = New-Object System.Collections.Generic.List[string]
+  $a = $de
+  while ($a -le $ate) {
+    $b = $a.AddDays($Bloco - 1); if ($b -gt $ate) { $b = $ate }
+    $url = '{0}/datasnap/rest/TCHAPI/Pagar/{1}/{2}/{3}/{4}' -f $ChUrl.TrimEnd('/'), $CnpjNum, [Uri]::EscapeDataString($Empresa), $a.ToString('dd.MM.yyyy', $inv), $b.ToString('dd.MM.yyyy', $inv)
+    try {
+      $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 90 -Headers @{ 'X-Token' = $ChToken; 'X-ChaveEmpresa' = $Empresa; Accept = 'application/json' }
+    } catch {
+      $st = $null; try { $st = [int]$_.Exception.Response.StatusCode } catch { }
+      if ($st -eq 401 -or $st -eq 403) { throw 'O CH recusou o token (X-Token). Confira o token em CHServer > Configuracoes > Integrador BI.' }
+      throw ('Nao foi possivel ler o CH em ' + $ChUrl + ': ' + $_.Exception.Message)
+    }
+    $txt = $Utf8.GetString($r.RawContentStream.ToArray()).Trim().TrimStart([char]0xFEFF)
+    if (-not $txt.StartsWith('{')) { throw 'O CH devolveu uma resposta que nao e JSON.' }
+    $partes.Add($txt)
+    $a = $b.AddDays(1)
+  }
+
+  # repassa a resposta do CH como veio (sem reconverter), em um unico envio
+  $corpo = '{"kind":"pagar","from":"' + $de.ToString('yyyy-MM-dd', $inv) + '","to":"' + $ate.ToString('yyyy-MM-dd', $inv) + '","ch":[' + ($partes -join ',') + ']}'
+  try { $resp = Enviar $corpo | ConvertFrom-Json }
+  catch { throw ('O painel recusou o envio: ' + (MsgDoErro $_)) }
+  Log ("OK: {0} titulos enviados ao painel." -f $resp.count)
+}
+catch {
+  $msg = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
+  Log ('ERRO: ' + $msg)
+  # avisa o painel para aparecer na tela de contas a pagar (se o painel estiver acessivel)
+  if (-not ($msg -like 'O painel recusou*')) {
+    try { Enviar (@{ kind = 'erro'; message = $msg } | ConvertTo-Json -Compress) | Out-Null } catch { }
+  }
+  exit 1
+}

@@ -175,12 +175,14 @@
       </header>
       <div class="card narrow" id="ap-setup" hidden>
         <h2>Integração com o CH ainda não configurada</h2>
-        <p>Para trazer as contas a pagar do CH, o administrador do servidor precisa preencher no Easypanel (app <b>painel</b> → <b>Ambiente</b>):</p>
-        <pre class="code">CH_URL=http://endereco-do-chserverweb:8080
-CH_TOKEN=token gerado no CHServer &gt; Configurações &gt; Integrador BI
-CH_CNPJ=CNPJ da estrutura principal (só números)
-CH_EMPRESA=1</pre>
-        <p class="muted">Depois, clique em Implantar. O token fica só no servidor e não aparece nesta tela.</p>
+        <p>O CH fica na rede interna da loja. Por isso, uma <b>ponte</b> roda no servidor da loja: lê as contas a pagar no CH e envia para este painel por HTTPS, a cada 15 minutos. Nenhuma porta da loja é aberta para a internet.</p>
+        <ol class="steps">
+          <li>Baixe o <a href="/ponte-ch.ps1" download>script da ponte (ponte-ch.ps1)</a> e copie para <b>C:\CorsaniPonte</b> no servidor da loja.</li>
+          <li>Abra o arquivo no Bloco de Notas e preencha o token do Integrador BI e o CNPJ no topo.</li>
+          <li>Rode o script uma vez. Ele cria a chave da ponte e mostra o que colar no Easypanel (app <b>painel</b> → <b>Ambiente</b>): <code>CH_PUSH_KEY=…</code>. Clique em Implantar.</li>
+          <li>Rode o script de novo para enviar os títulos e agende-o no Windows para cada 15 minutos.</li>
+        </ol>
+        <p class="muted">O token do CH fica só no servidor da loja. O painel guarda apenas a chave da ponte, que só serve para enviar títulos.</p>
       </div>
       <div id="ap-body">
         <div class="kpis kpis5" id="ap-kpis"></div>

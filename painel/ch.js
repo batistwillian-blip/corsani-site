@@ -1,7 +1,10 @@
 'use strict';
 // Integração com o ERP CH (módulo Integrador BI): contas a pagar.
-// O CHServerWeb roda no servidor da Corsani; o painel busca os títulos de tempos em tempos
-// e guarda uma cópia no banco do painel. O token fica só na variável de ambiente CH_TOKEN.
+// Dois modos:
+//  - ponte (recomendado): um script no servidor da loja lê o CH na rede interna e ENVIA os títulos
+//    para POST /api/ch/push, autenticado pela chave CH_PUSH_KEY. Nenhuma porta da loja fica aberta.
+//  - busca direta: o painel chama o CH em CH_URL (exige o CH exposto na internet). Token em CH_TOKEN.
+const crypto = require('crypto');
 
 const CFG = {
   url: String(process.env.CH_URL || '').trim().replace(/\/+$/, ''),   // ex.: http://IP-OU-DOMINIO:8080
@@ -12,7 +15,11 @@ const CFG = {
   backDays: 180,   // títulos com vencimento até 180 dias atrás (para pegar os pagos e os vencidos)
   aheadDays: 365,  // e até 1 ano à frente
 };
-const configured = () => !!(CFG.url && CFG.token && CFG.cnpj);
+const PUSH_KEY = String(process.env.CH_PUSH_KEY || '').trim();
+const pullOn = () => !!(CFG.url && CFG.token && CFG.cnpj);
+const pushOn = () => PUSH_KEY.length >= 32;
+const configured = () => pullOn() || pushOn();
+const mode = () => (pushOn() ? 'ponte' : pullOn() ? 'direto' : null);
 
 function init(db) {
   db.exec(`
@@ -78,10 +85,56 @@ async function fetchPagar(from, to) {
   return rows;
 }
 
-let state = { running: false, last_ok: null, last_try: null, last_error: null, count: 0 };
+// grava os títulos recebidos (da busca direta ou da ponte); remove os que sumiram da janela
+function ingest(db, all, from, to) {
+  const now = Date.now();
+  const up = db.prepare(`INSERT INTO payables (chave, empresa, documento, status, tipo, parcela, totparc, data_conta, vencimento, valor_cents,
+      chave_clifor, descricao, data_pagamento, plano_cod, plano_desc, ativo, alterado_em, synced_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(chave) DO UPDATE SET empresa=excluded.empresa, documento=excluded.documento, status=excluded.status, tipo=excluded.tipo,
+      parcela=excluded.parcela, totparc=excluded.totparc, data_conta=excluded.data_conta, vencimento=excluded.vencimento,
+      valor_cents=excluded.valor_cents, chave_clifor=excluded.chave_clifor, descricao=excluded.descricao, data_pagamento=excluded.data_pagamento,
+      plano_cod=excluded.plano_cod, plano_desc=excluded.plano_desc, ativo=excluded.ativo, alterado_em=excluded.alterado_em, synced_at=excluded.synced_at`);
+  let n = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of all) {
+      const venc = dateOnly(r.VENCIMENTO); const chave = Number(r.CHAVE);
+      if (!venc || !Number.isFinite(chave)) continue;
+      up.run(chave, r.CHAVEEMPRESA ?? null, String(r.DOCUMENTO ?? ''), r.STATUS ?? null, r.TIPO ?? null, r.PARCELA ?? null, r.TOTPARC ?? null,
+        dateOnly(r.DATACONTA), venc, Math.round(Number(r.VALOR || 0) * 100), r.CHAVECLIFOR ?? null, String(r.DESCRICAO ?? '').slice(0, 300),
+        dateOnly(r.DATAPAGAMENTO), String(r.CODPLANOCTA ?? ''), String(r.DESCRPLANOCTA ?? ''), r.ATIVO === 0 ? 0 : 1, r.DATAHORAALT ? String(r.DATAHORAALT) : null, now);
+      n++;
+    }
+    // títulos da janela que sumiram do CH (excluídos lá) saem daqui também
+    db.prepare('DELETE FROM payables WHERE vencimento BETWEEN ? AND ? AND synced_at < ?').run(from, to, now);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return n;
+}
+
+// estado guardado no banco para sobreviver a reinícios (a ponte só manda dados a cada 15 min)
+let state = { running: false, last_ok: null, last_try: null, last_error: null, count: 0, source: null };
+function loadState(db) {
+  try { const r = db.prepare("SELECT value FROM settings WHERE key = 'ch_state'").get(); if (r) state = { ...state, ...JSON.parse(r.value), running: false }; } catch { /* sem estado salvo */ }
+}
+function saveState(db) {
+  const { last_ok, last_try, last_error, count, source } = state;
+  db.prepare(`INSERT INTO settings (key, value) VALUES ('ch_state', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+    .run(JSON.stringify({ last_ok, last_try, last_error, count, source }));
+}
+function ok(db, n, source = 'direto') {
+  state = { ...state, last_ok: Date.now(), last_try: Date.now(), last_error: null, count: n, source };
+  saveState(db); console.log(`[ch] contas a pagar atualizadas (${source}): ${n} títulos`);
+}
+function fail(db, msg, source = 'direto') {
+  state = { ...state, last_try: Date.now(), last_error: String(msg).slice(0, 500), source };
+  saveState(db); console.warn(`[ch] falha (${source}):`, state.last_error);
+}
 
 async function sync(db) {
-  if (!configured()) { state.last_error = 'Integração não configurada.'; return state; }
+  if (pushOn()) return state; // no modo ponte quem envia é a loja
+  if (!pullOn()) { state.last_error = 'Integração não configurada.'; return state; }
   if (state.running) return state;
   state.running = true; state.last_try = Date.now();
   try {
@@ -89,45 +142,54 @@ async function sync(db) {
     // busca em blocos de ~2 meses para não pesar no servidor do CH
     const all = []; let a = from;
     while (a <= to) { const b = [addDays(a, 61), to].sort()[0]; all.push(...await fetchPagar(a, b)); a = addDays(b, 1); }
-    const now = Date.now();
-    const up = db.prepare(`INSERT INTO payables (chave, empresa, documento, status, tipo, parcela, totparc, data_conta, vencimento, valor_cents,
-        chave_clifor, descricao, data_pagamento, plano_cod, plano_desc, ativo, alterado_em, synced_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(chave) DO UPDATE SET empresa=excluded.empresa, documento=excluded.documento, status=excluded.status, tipo=excluded.tipo,
-        parcela=excluded.parcela, totparc=excluded.totparc, data_conta=excluded.data_conta, vencimento=excluded.vencimento,
-        valor_cents=excluded.valor_cents, chave_clifor=excluded.chave_clifor, descricao=excluded.descricao, data_pagamento=excluded.data_pagamento,
-        plano_cod=excluded.plano_cod, plano_desc=excluded.plano_desc, ativo=excluded.ativo, alterado_em=excluded.alterado_em, synced_at=excluded.synced_at`);
-    let n = 0;
-    db.exec('BEGIN');
-    try {
-      for (const r of all) {
-        const venc = dateOnly(r.VENCIMENTO); const chave = Number(r.CHAVE);
-        if (!venc || !Number.isFinite(chave)) continue;
-        up.run(chave, r.CHAVEEMPRESA ?? null, String(r.DOCUMENTO ?? ''), r.STATUS ?? null, r.TIPO ?? null, r.PARCELA ?? null, r.TOTPARC ?? null,
-          dateOnly(r.DATACONTA), venc, Math.round(Number(r.VALOR || 0) * 100), r.CHAVECLIFOR ?? null, String(r.DESCRICAO ?? '').slice(0, 300),
-          dateOnly(r.DATAPAGAMENTO), String(r.CODPLANOCTA ?? ''), String(r.DESCRPLANOCTA ?? ''), r.ATIVO === 0 ? 0 : 1, r.DATAHORAALT ? String(r.DATAHORAALT) : null, now);
-        n++;
-      }
-      // títulos da janela que sumiram do CH (excluídos lá) saem daqui também
-      db.prepare('DELETE FROM payables WHERE vencimento BETWEEN ? AND ? AND synced_at < ?').run(from, to, now);
-      db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
-    state = { ...state, last_ok: now, last_error: null, count: n };
-    console.log(`[ch] contas a pagar sincronizadas: ${n} títulos`);
+    const n = ingest(db, all, from, to);
+    ok(db, n);
   } catch (e) {
-    state.last_error = e.message;
-    console.warn('[ch] falha na sincronização:', e.message);
+    fail(db, e.message);
   } finally { state.running = false; }
   return state;
 }
 
+// ---------- ponte: dados enviados pelo servidor da loja ----------
+const sha = (v) => crypto.createHash('sha256').update(String(v)).digest();
+function pushAuthorized(req) {
+  if (!pushOn()) return false;
+  const m = /^Bearer\s+(\S+)$/.exec(String(req.headers.authorization || ''));
+  return !!m && crypto.timingSafeEqual(sha(m[1]), sha(PUSH_KEY));
+}
+const validDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s)) && !isNaN(new Date(s + 'T12:00:00Z')) && new Date(s + 'T12:00:00Z').toISOString().slice(0, 10) === s;
+
+// corpo: { kind: 'pagar', from, to, ch: <resposta do CH, como veio> }  ou  { kind: 'erro', message }
+function handlePush(db, b) {
+  if (b && b.kind === 'erro') { fail(db, 'Ponte da loja: ' + String(b.message || 'erro sem descrição'), 'ponte'); return { ok: true }; }
+  if (!b || b.kind !== 'pagar') return { error: 'Tipo de envio desconhecido.' };
+  const { from, to } = b;
+  if (!validDay(from) || !validDay(to) || from > to) return { error: 'Período inválido.' };
+  if ((new Date(to) - new Date(from)) / 864e5 > 800) return { error: 'Período longo demais.' };
+  const parts = Array.isArray(b.ch) ? b.ch : [b.ch];
+  const rows = [];
+  for (const c of parts) {
+    if (!c || !Array.isArray(c.result)) return { error: 'Resposta do CH em formato inesperado.' };
+    rows.push(...c.result.flat(2).filter((r) => r && typeof r === 'object'));
+  }
+  if (rows.length > 200000) return { error: 'Títulos demais em um envio.' };
+  const n = ingest(db, rows, from, to);
+  ok(db, n, 'ponte');
+  return { ok: true, count: n };
+}
+
 function start(db) {
-  init(db);
-  if (!configured()) { console.log('[ch] integração com o CH desligada (defina CH_URL, CH_TOKEN e CH_CNPJ).'); return; }
+  init(db); loadState(db);
+  if (pushOn()) { console.log('[ch] modo ponte: aguardando envios do servidor da loja em /api/ch/push.'); return; }
+  if (PUSH_KEY) console.warn('[ch] CH_PUSH_KEY curta demais (mínimo 32 caracteres); modo ponte desligado.');
+  if (!pullOn()) { console.log('[ch] integração com o CH desligada (defina CH_PUSH_KEY para a ponte).'); return; }
   setTimeout(() => sync(db), 3000);
   setInterval(() => sync(db), CFG.everyMin * 60e3).unref();
 }
 
-const status = () => ({ configured: configured(), every_min: CFG.everyMin, host: configured() ? new URL(CFG.url).host : null, insecure: CFG.url.startsWith('http://'), ...state });
+const status = () => ({
+  configured: configured(), mode: mode(), every_min: pushOn() ? 15 : CFG.everyMin,
+  host: mode() === 'direto' ? new URL(CFG.url).host : null, insecure: mode() === 'direto' && CFG.url.startsWith('http://'), ...state,
+});
 
-module.exports = { start, sync, status };
+module.exports = { start, sync, status, pushAuthorized, handlePush };

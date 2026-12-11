@@ -37,16 +37,20 @@ Depois, abra http://localhost:3000.
 
 ## Integração com o CH (contas a pagar)
 
-A integração usa o módulo **Integrador BI** do CH. O painel busca os títulos a pagar no CHServerWeb da Corsani a cada 15 minutos e guarda uma cópia no banco do painel. A tela **Contas a pagar** fica visível só para administradores.
+A integração usa o módulo **Integrador BI** do CH. A tela **Contas a pagar** fica visível só para administradores.
 
-Em **Ambiente**, no Easypanel, defina:
+### Modo ponte (recomendado)
 
-```
-CH_URL=http://ENDERECO-EXTERNO-DO-CHSERVERWEB:PORTA
-CH_TOKEN=<token gerado em CHServer > Configurações > Integrador BI>
-CH_CNPJ=<CNPJ da estrutura principal, só números>
-CH_EMPRESA=1
-CH_SYNC_MIN=15
-```
+O CH fica na rede interna da loja. O script `public/ponte-ch.ps1` roda no servidor da loja: a cada 15 minutos, lê os títulos no CH (localhost) e **envia** para `POST /api/ch/push` por HTTPS. Nenhuma porta da loja fica aberta.
 
-O token fica só nessas variáveis do servidor e nunca vai para o repositório. Se o CHServerWeb ficar exposto na internet, libere no firewall da Corsani apenas o IP do servidor do painel (`151.242.41.75`). Se possível, use HTTPS.
+1. Copie `ponte-ch.ps1` (também disponível em `https://painel.corsani.com.br/ponte-ch.ps1`) para `C:\CorsaniPonte` no servidor da loja e preencha token e CNPJ no topo.
+2. Rode uma vez: `powershell -ExecutionPolicy Bypass -File C:\CorsaniPonte\ponte-ch.ps1`. Ele cria `chave-ponte.txt` e mostra a linha `CH_PUSH_KEY=...`.
+3. No Easypanel, em **Ambiente**, defina `CH_PUSH_KEY` com esse valor e clique em Implantar.
+4. Rode o script de novo e agende no Windows:
+   `schtasks /Create /TN "Corsani - Ponte CH" /SC MINUTE /MO 15 /RU SYSTEM /RL HIGHEST /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\CorsaniPonte\ponte-ch.ps1" /F`
+
+O token do CH fica só no servidor da loja. A chave da ponte (64 caracteres) só permite enviar títulos; chaves erradas bloqueiam o IP por 30 min após 20 tentativas. O log fica em `C:\CorsaniPonte\ponte-ch.log`.
+
+### Modo busca direta (alternativo)
+
+Só funciona se o CHServerWeb estiver acessível pela internet. Em **Ambiente**: `CH_URL`, `CH_TOKEN`, `CH_CNPJ` (só números), `CH_EMPRESA=1`, `CH_SYNC_MIN=15`. Se `CH_PUSH_KEY` estiver definida, o modo ponte tem prioridade.

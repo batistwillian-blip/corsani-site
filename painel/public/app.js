@@ -805,6 +805,7 @@
     renderSyncInfo();
     $('#ap-setup').hidden = AP.sync.configured; $('#ap-body').hidden = !AP.sync.configured && !AP.rows.length;
     $('#ap-sync-go').hidden = !AP.sync.configured;
+    $('#ap-sync-go').textContent = AP.sync.mode === 'ponte' ? 'Recarregar' : 'Sincronizar agora';
     if ($('#ap-body').hidden) return;
     drawApKpis(); drawApWeeks(); drawApFlow(); drawApPlan(); drawApList();
   }
@@ -812,13 +813,19 @@
     const s = AP.sync, el = $('#ap-sync');
     if (!s.configured) { el.textContent = 'Integração não configurada'; return; }
     const when = (ms) => new Date(ms).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+    const ponte = s.mode === 'ponte';
+    const late = ponte && s.last_ok && Date.now() - s.last_ok > 60 * 60e3; // a ponte envia a cada 15 min
     el.innerHTML = s.running ? 'Sincronizando…'
       : s.last_error ? `<span class="err-t">Falha na última sincronização: ${esc(s.last_error)}</span>${s.last_ok ? ` · dados de ${when(s.last_ok)}` : ''}`
-      : s.last_ok ? `Atualizado do CH em ${when(s.last_ok)} · ${NUM.format(s.count)} títulos · automático a cada ${s.every_min} min` : 'Aguardando a primeira sincronização…';
+      : late ? `<span class="err-t">A ponte da loja não envia dados desde ${when(s.last_ok)}. Confira se o servidor da loja está ligado e a tarefa agendada está ativa.</span>`
+      : s.last_ok ? `Atualizado do CH em ${when(s.last_ok)}${ponte ? ' (ponte da loja)' : ''} · ${NUM.format(s.count)} títulos · automático a cada ${s.every_min} min`
+      : ponte ? 'Modo ponte ligado. Aguardando o primeiro envio do servidor da loja…' : 'Aguardando a primeira sincronização…';
   }
   $('#ap-sync-go').addEventListener('click', async (e) => {
-    const b = e.currentTarget; b.disabled = true; $('#ap-sync').textContent = 'Sincronizando com o CH…';
-    try { await api('POST', '/api/pagar/sync'); toast('Contas a pagar atualizadas.'); } catch (x) { toast(x.message); }
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      if (AP.sync.mode !== 'ponte') { $('#ap-sync').textContent = 'Sincronizando com o CH…'; await api('POST', '/api/pagar/sync'); toast('Contas a pagar atualizadas.'); }
+    } catch (x) { toast(x.message); }
     finally { b.disabled = false; renderPagar().catch((x) => toast(x.message)); }
   });
 

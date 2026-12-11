@@ -128,7 +128,7 @@ function readJson(req, limit = 5 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
     req.on('data', (c) => { size += c.length; if (size > limit) { reject(Object.assign(new Error('Arquivo grande demais'), { status: 413 })); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(Object.assign(new Error('JSON inválido'), { status: 400 })); } });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')) : {}); } catch { reject(Object.assign(new Error('JSON inválido'), { status: 400 })); } });
     req.on('error', reject);
   });
 }
@@ -214,6 +214,22 @@ function parseEntry(b) {
 // ---------- rotas da API ----------
 async function api(req, res, url) {
   const p = url.pathname; const m = req.method;
+
+  // ponte da loja: o script no servidor da Corsani envia os títulos do CH (autenticado por chave, sem sessão)
+  if (p === '/api/ch/push') {
+    if (m !== 'POST') return fail(res, 405, 'Método não permitido.');
+    const ipKey = 'ponte:' + clientIp(req);
+    const wait = lockedFor(ipKey);
+    if (wait) return fail(res, 429, `Muitas tentativas com chave errada. Tente de novo em ${mins(wait)}.`);
+    if (!ch.pushAuthorized(req)) {
+      registerFail(ipKey, GUARD.ip);
+      return fail(res, 401, 'Chave da ponte inválida ou modo ponte desligado (CH_PUSH_KEY).');
+    }
+    clearGuard(ipKey);
+    const r = ch.handlePush(db, await readJson(req, 30 * 1024 * 1024));
+    return r.error ? fail(res, 400, r.error) : send(res, 200, r);
+  }
+
   if (m !== 'GET' && !sameOrigin(req)) return fail(res, 403, 'Origem não permitida.');
 
   if (p === '/api/login' && m === 'POST') {
