@@ -360,6 +360,11 @@ async function api(req, res, url) {
 
 // ---------- arquivos estáticos ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+// index.html aponta para app.js/app.css com ?v=<hash do conteúdo>: toda implantação nova chega na hora, sem cache velho
+const ASSET_VER = {};
+for (const f of ['app.js', 'app.css']) {
+  try { ASSET_VER[f] = sha(fs.readFileSync(path.join(PUBLIC_DIR, f))).slice(0, 10); } catch { ASSET_VER[f] = String(Date.now()); }
+}
 function serveStatic(req, res, url) {
   let rel = decodeURIComponent(url.pathname);
   if (rel === '/' || !path.extname(rel)) rel = '/index.html';
@@ -368,9 +373,11 @@ function serveStatic(req, res, url) {
   fs.readFile(file, (err, buf) => {
     if (err) return send(res, 404, 'Não encontrado');
     const ext = path.extname(file);
+    if (ext === '.html') buf = Buffer.from(buf.toString('utf8').replace(/\/(app\.(?:js|css))"/g, (m, f) => `/${f}?v=${ASSET_VER[f]}"`));
+    const versioned = url.searchParams.has('v');
     send(res, 200, buf, {
       'Content-Type': TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+      'Cache-Control': ext === '.html' ? 'no-store' : versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
       'Content-Security-Policy': "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     });
   });
