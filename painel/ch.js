@@ -1,0 +1,120 @@
+'use strict';
+// Integração com o ERP CH (módulo Integrador BI): contas a pagar.
+// O CHServerWeb roda no servidor da Corsani; o painel busca os títulos de tempos em tempos
+// e guarda uma cópia no banco do painel. O token fica só na variável de ambiente CH_TOKEN.
+
+const CFG = {
+  url: String(process.env.CH_URL || '').trim().replace(/\/+$/, ''),   // ex.: http://IP-OU-DOMINIO:8080
+  token: String(process.env.CH_TOKEN || '').trim(),
+  cnpj: String(process.env.CH_CNPJ || '').replace(/\D/g, ''),         // CNPJ da estrutura principal, só números
+  empresa: String(process.env.CH_EMPRESA || '1').trim(),              // chave da empresa no CH
+  everyMin: Math.max(5, Number(process.env.CH_SYNC_MIN || 15)),
+  backDays: 180,   // títulos com vencimento até 180 dias atrás (para pegar os pagos e os vencidos)
+  aheadDays: 365,  // e até 1 ano à frente
+};
+const configured = () => !!(CFG.url && CFG.token && CFG.cnpj);
+
+function init(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS payables (
+      chave INTEGER PRIMARY KEY,
+      empresa INTEGER,
+      documento TEXT NOT NULL DEFAULT '',
+      status INTEGER,
+      tipo INTEGER,
+      parcela INTEGER,
+      totparc INTEGER,
+      data_conta TEXT,
+      vencimento TEXT NOT NULL,
+      valor_cents INTEGER NOT NULL,
+      chave_clifor INTEGER,
+      descricao TEXT NOT NULL DEFAULT '',
+      data_pagamento TEXT,
+      plano_cod TEXT NOT NULL DEFAULT '',
+      plano_desc TEXT NOT NULL DEFAULT '',
+      ativo INTEGER NOT NULL DEFAULT 1,
+      alterado_em TEXT,
+      synced_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS payables_venc ON payables(vencimento);
+  `);
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const iso = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+const chDate = (s) => s.split('-').reverse().join('.'); // 2026-12-01 -> 01.12.2026
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
+const dateOnly = (v) => (v ? String(v).slice(0, 10) : null);
+
+async function fetchPagar(from, to) {
+  const url = `${CFG.url}/datasnap/rest/TCHAPI/Pagar/${CFG.cnpj}/${encodeURIComponent(CFG.empresa)}/${chDate(from)}/${chDate(to)}`;
+  const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 30000);
+  let res;
+  try {
+    res = await fetch(url, { headers: { 'X-Token': CFG.token, 'X-ChaveEmpresa': CFG.empresa, Accept: 'application/json' }, signal: ctrl.signal });
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'O servidor do CH não respondeu em 30 segundos.' : `Não foi possível conectar ao servidor do CH (${e.cause?.code || e.message}).`);
+  } finally { clearTimeout(timer); }
+  const text = await res.text();
+  if (res.status === 401 || res.status === 403) throw new Error('O CH recusou o token (X-Token). Confira o token gerado em CHServer > Configurações > Integrador BI.');
+  if (!res.ok) throw new Error(`O CH respondeu com erro ${res.status}.`);
+  let data; try { data = JSON.parse(text); } catch { throw new Error('O CH devolveu uma resposta que não é JSON.'); }
+  const rows = Array.isArray(data?.result) ? data.result.flat(2).filter((r) => r && typeof r === 'object') : null;
+  if (!rows) throw new Error('Formato de resposta do CH inesperado.');
+  return rows;
+}
+
+let state = { running: false, last_ok: null, last_try: null, last_error: null, count: 0 };
+
+async function sync(db) {
+  if (!configured()) { state.last_error = 'Integração não configurada.'; return state; }
+  if (state.running) return state;
+  state.running = true; state.last_try = Date.now();
+  try {
+    const t = today(), from = addDays(t, -CFG.backDays), to = addDays(t, CFG.aheadDays);
+    // busca em blocos de ~2 meses para não pesar no servidor do CH
+    const all = []; let a = from;
+    while (a <= to) { const b = [addDays(a, 61), to].sort()[0]; all.push(...await fetchPagar(a, b)); a = addDays(b, 1); }
+    const now = Date.now();
+    const up = db.prepare(`INSERT INTO payables (chave, empresa, documento, status, tipo, parcela, totparc, data_conta, vencimento, valor_cents,
+        chave_clifor, descricao, data_pagamento, plano_cod, plano_desc, ativo, alterado_em, synced_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(chave) DO UPDATE SET empresa=excluded.empresa, documento=excluded.documento, status=excluded.status, tipo=excluded.tipo,
+        parcela=excluded.parcela, totparc=excluded.totparc, data_conta=excluded.data_conta, vencimento=excluded.vencimento,
+        valor_cents=excluded.valor_cents, chave_clifor=excluded.chave_clifor, descricao=excluded.descricao, data_pagamento=excluded.data_pagamento,
+        plano_cod=excluded.plano_cod, plano_desc=excluded.plano_desc, ativo=excluded.ativo, alterado_em=excluded.alterado_em, synced_at=excluded.synced_at`);
+    let n = 0;
+    db.exec('BEGIN');
+    try {
+      for (const r of all) {
+        const venc = dateOnly(r.VENCIMENTO); const chave = Number(r.CHAVE);
+        if (!venc || !Number.isFinite(chave)) continue;
+        up.run(chave, r.CHAVEEMPRESA ?? null, String(r.DOCUMENTO ?? ''), r.STATUS ?? null, r.TIPO ?? null, r.PARCELA ?? null, r.TOTPARC ?? null,
+          dateOnly(r.DATACONTA), venc, Math.round(Number(r.VALOR || 0) * 100), r.CHAVECLIFOR ?? null, String(r.DESCRICAO ?? '').slice(0, 300),
+          dateOnly(r.DATAPAGAMENTO), String(r.CODPLANOCTA ?? ''), String(r.DESCRPLANOCTA ?? ''), r.ATIVO === 0 ? 0 : 1, r.DATAHORAALT ? String(r.DATAHORAALT) : null, now);
+        n++;
+      }
+      // títulos da janela que sumiram do CH (excluídos lá) saem daqui também
+      db.prepare('DELETE FROM payables WHERE vencimento BETWEEN ? AND ? AND synced_at < ?').run(from, to, now);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    state = { ...state, last_ok: now, last_error: null, count: n };
+    console.log(`[ch] contas a pagar sincronizadas: ${n} títulos`);
+  } catch (e) {
+    state.last_error = e.message;
+    console.warn('[ch] falha na sincronização:', e.message);
+  } finally { state.running = false; }
+  return state;
+}
+
+function start(db) {
+  init(db);
+  if (!configured()) { console.log('[ch] integração com o CH desligada (defina CH_URL, CH_TOKEN e CH_CNPJ).'); return; }
+  setTimeout(() => sync(db), 3000);
+  setInterval(() => sync(db), CFG.everyMin * 60e3).unref();
+}
+
+const status = () => ({ configured: configured(), every_min: CFG.everyMin, host: configured() ? new URL(CFG.url).host : null, insecure: CFG.url.startsWith('http://'), ...state });
+
+module.exports = { start, sync, status };

@@ -39,6 +39,7 @@
     <nav class="nav" aria-label="Principal">
       <a href="#painel" data-view="painel"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>Painel</span></a>
       <a href="#lancamentos" data-view="lancamentos"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Lançamentos</span></a>
+      <a href="#pagar" data-view="pagar" class="admin-only"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1"/><path d="M3 10h18M7 15h4"/></svg><span>Contas a pagar</span></a>
       <a href="#importar" data-view="importar" class="admin-only"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v3h16v-3"/></svg><span>Importar</span></a>
       <a href="#usuarios" data-view="usuarios" class="admin-only"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20c-.4-2-1.4-3.5-2.8-4.4"/></svg><span>Usuários</span></a>
     </nav>
@@ -163,6 +164,55 @@
           <a class="btn btn-ghost" id="m-export" href="#">Exportar CSV</a>
         </div>
         <div id="m-list"></div>
+      </div>
+    </section>
+
+    <!-- CONTAS A PAGAR -->
+    <section class="view" id="v-pagar" hidden>
+      <header class="vhead">
+        <div><span class="band navy">Financeiro · integração CH</span><h1>Contas a pagar</h1></div>
+        <div class="syncbox"><span id="ap-sync" class="muted"></span><button type="button" class="btn btn-ghost btn-sm" id="ap-sync-go">Sincronizar agora</button></div>
+      </header>
+      <div class="card narrow" id="ap-setup" hidden>
+        <h2>Integração com o CH ainda não configurada</h2>
+        <p>Para trazer as contas a pagar do CH, o administrador do servidor precisa preencher no Easypanel (app <b>painel</b> → <b>Ambiente</b>):</p>
+        <pre class="code">CH_URL=http://endereco-do-chserverweb:8080
+CH_TOKEN=token gerado no CHServer &gt; Configurações &gt; Integrador BI
+CH_CNPJ=CNPJ da estrutura principal (só números)
+CH_EMPRESA=1</pre>
+        <p class="muted">Depois, clique em Implantar. O token fica só no servidor e não aparece nesta tela.</p>
+      </div>
+      <div id="ap-body">
+        <div class="kpis kpis5" id="ap-kpis"></div>
+        <div class="grid2">
+          <article class="card span2">
+            <div class="card-h"><h2>Agenda de pagamentos</h2><span class="hint">Títulos em aberto por semana de vencimento · próximas 8 semanas</span></div>
+            <div class="legend" id="ap-l-weeks"></div>
+            <div class="chart" id="ap-weeks"></div>
+          </article>
+          <article class="card">
+            <div class="card-h"><h2>Fluxo previsto · 30 dias</h2><span class="hint">Entradas estimadas × títulos a pagar</span></div>
+            <div id="ap-flow"></div>
+          </article>
+          <article class="card">
+            <div class="card-h"><h2>Em aberto por plano de contas</h2><span class="hint">Vencidos e próximos 30 dias</span></div>
+            <div class="hbars" id="ap-plan"></div>
+          </article>
+          <article class="card span2">
+            <div class="list-h">
+              <div class="seg" id="ap-filter">
+                <button type="button" data-f="30" aria-pressed="true">Vencidas + 30 dias</button>
+                <button type="button" data-f="vencidas">Vencidas</button>
+                <button type="button" data-f="aberto">Todas em aberto</button>
+                <button type="button" data-f="pagas">Pagas</button>
+                <button type="button" data-f="todas">Todas</button>
+              </div>
+              <label class="sr" for="ap-q">Buscar</label><input id="ap-q" class="search" placeholder="Buscar fornecedor, documento ou plano">
+              <div class="list-tot" id="ap-tot"></div>
+            </div>
+            <div id="ap-list"></div>
+          </article>
+        </div>
       </div>
     </section>
 

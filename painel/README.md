@@ -34,3 +34,19 @@ DATA_DIR=./data ADMIN_USER=admin ADMIN_PASSWORD=trocar-123 node server.js
 ```
 
 Depois, abra http://localhost:3000.
+
+## Integração com o CH (contas a pagar)
+
+A integração usa o módulo **Integrador BI** do CH. O painel busca os títulos a pagar no CHServerWeb da Corsani a cada 15 minutos e guarda uma cópia no banco do painel. A tela **Contas a pagar** fica visível só para administradores.
+
+Em **Ambiente**, no Easypanel, defina:
+
+```
+CH_URL=http://ENDERECO-EXTERNO-DO-CHSERVERWEB:PORTA
+CH_TOKEN=<token gerado em CHServer > Configurações > Integrador BI>
+CH_CNPJ=<CNPJ da estrutura principal, só números>
+CH_EMPRESA=1
+CH_SYNC_MIN=15
+```
+
+O token fica só nessas variáveis do servidor e nunca vai para o repositório. Se o CHServerWeb ficar exposto na internet, libere no firewall da Corsani apenas o IP do servidor do painel (`151.242.41.75`). Se possível, use HTTPS.

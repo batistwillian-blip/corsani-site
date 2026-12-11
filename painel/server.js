@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const ch = require('./ch');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -71,6 +72,8 @@ db.exec(`
 if (!db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'remember')) {
   db.exec('ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1');
 }
+
+ch.start(db);
 
 const METHODS = ['Dinheiro', 'Pix', 'Cartão de débito', 'Cartão de crédito', 'Boleto / a prazo', 'Permuta', 'Não informado'];
 
@@ -335,6 +338,20 @@ async function api(req, res, url) {
       db.exec('COMMIT');
       return send(res, 200, { imported: parsed.length, removed });
     } catch (err) { db.exec('ROLLBACK'); throw err; }
+  }
+
+  // contas a pagar (CH) — só administradores
+  if (p === '/api/pagar' && m === 'GET') {
+    if (!admin) return fail(res, 403, 'Acesso restrito.');
+    const from = url.searchParams.get('from') || '0000-01-01', to = url.searchParams.get('to') || '9999-12-31';
+    const rows = db.prepare(`SELECT chave, documento, status, parcela, totparc, data_conta, vencimento, valor_cents, descricao, data_pagamento,
+        plano_cod, plano_desc, ativo FROM payables WHERE vencimento BETWEEN ? AND ? ORDER BY vencimento, chave`).all(from, to);
+    return send(res, 200, { rows, sync: ch.status() });
+  }
+  if (p === '/api/pagar/sync' && m === 'POST') {
+    if (!admin) return fail(res, 403, 'Acesso restrito.');
+    const st = await ch.sync(db);
+    return st.last_error ? fail(res, 502, st.last_error) : send(res, 200, { sync: ch.status() });
   }
 
   // usuários
