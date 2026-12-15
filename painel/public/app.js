@@ -814,11 +814,12 @@
     if (!s.configured) { el.textContent = 'Integração não configurada'; return; }
     const when = (ms) => new Date(ms).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
     const ponte = s.mode === 'ponte';
-    const late = ponte && s.last_ok && Date.now() - s.last_ok > 60 * 60e3; // a ponte envia a cada 15 min
+    const late = !!s.late;
+    const agenda = s.horarios && s.horarios.length ? `automático às ${s.horarios.join(', ')}` : `automático a cada ${s.every_min} min`;
     el.innerHTML = s.running ? 'Sincronizando…'
       : s.last_error ? `<span class="err-t">Falha na última sincronização: ${esc(s.last_error)}</span>${s.last_ok ? ` · dados de ${when(s.last_ok)}` : ''}`
-      : late ? `<span class="err-t">A ponte da loja não envia dados desde ${when(s.last_ok)}. Confira se o servidor da loja está ligado e a tarefa agendada está ativa.</span>`
-      : s.last_ok ? `Atualizado do CH em ${when(s.last_ok)}${ponte ? ' (ponte da loja)' : ''} · ${NUM.format(s.count)} títulos · automático a cada ${s.every_min} min`
+      : late ? `<span class="err-t">${ponte ? 'A ponte da loja não envia' : 'O CH não responde'} desde ${when(s.last_ok)}. Confira se o servidor da loja está ligado${ponte ? ' e a tarefa agendada está ativa' : ''}.</span>`
+      : s.last_ok ? `Atualizado do CH em ${when(s.last_ok)}${ponte ? ' (ponte da loja)' : ''} · ${NUM.format(s.count)} títulos · ${agenda}`
       : ponte ? 'Modo ponte ligado. Aguardando o primeiro envio do servidor da loja…' : 'Aguardando a primeira sincronização…';
   }
   $('#ap-sync-go').addEventListener('click', async (e) => {

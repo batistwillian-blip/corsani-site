@@ -12,9 +12,34 @@ const CFG = {
   cnpj: String(process.env.CH_CNPJ || '').replace(/\D/g, ''),         // CNPJ da estrutura principal, só números
   empresa: String(process.env.CH_EMPRESA || '1').trim(),              // chave da empresa no CH
   everyMin: Math.max(5, Number(process.env.CH_SYNC_MIN || 15)),
+  // horários de atualização (Brasília). Vazio = a cada CH_SYNC_MIN minutos.
+  horarios: parseHorarios(process.env.CH_HORARIOS ?? '08:30,12:00,15:00,18:00'),
   backDays: 180,   // títulos com vencimento até 180 dias atrás (para pegar os pagos e os vencidos)
   aheadDays: 365,  // e até 1 ano à frente
 };
+function parseHorarios(txt) {
+  const out = new Set();
+  for (const x of String(txt).split(/[\s,;|]+/)) {
+    const m = /^(\d{1,2})(?:[:h](\d{2}))?h?$/i.exec(x.trim());
+    if (m && +m[1] < 24 && +(m[2] || 0) < 60) out.add(+m[1] * 60 + +(m[2] || 0));
+  }
+  return [...out].sort((a, b) => a - b);
+}
+const hhmm = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+// Brasília é UTC-3 o ano todo (sem horário de verão desde 2019)
+const BR = -3 * 3600e3;
+function dayStartBR(now) { const d = new Date(now + BR); d.setUTCHours(0, 0, 0, 0); return d.getTime() - BR; }
+function nextRun(now = Date.now()) {
+  const d0 = dayStartBR(now);
+  for (const t of CFG.horarios) if (d0 + t * 60e3 > now) return d0 + t * 60e3;
+  return d0 + 86400e3 + CFG.horarios[0] * 60e3;
+}
+function prevRun(now = Date.now()) {
+  const d0 = dayStartBR(now);
+  for (let i = CFG.horarios.length - 1; i >= 0; i--) if (d0 + CFG.horarios[i] * 60e3 <= now) return d0 + CFG.horarios[i] * 60e3;
+  return d0 - 86400e3 + CFG.horarios[CFG.horarios.length - 1] * 60e3;
+}
+
 const PUSH_KEY = String(process.env.CH_PUSH_KEY || '').trim();
 const pullOn = () => !!(CFG.url && CFG.token && CFG.cnpj);
 const pushOn = () => PUSH_KEY.length >= 32;
@@ -113,7 +138,7 @@ function ingest(db, all, from, to) {
   return n;
 }
 
-// estado guardado no banco para sobreviver a reinícios (a ponte só manda dados a cada 15 min)
+// estado guardado no banco para sobreviver a reinícios (a ponte só manda dados nos horários agendados)
 let state = { running: false, last_ok: null, last_try: null, last_error: null, count: 0, source: null };
 function loadState(db) {
   try { const r = db.prepare("SELECT value FROM settings WHERE key = 'ch_state'").get(); if (r) state = { ...state, ...JSON.parse(r.value), running: false }; } catch { /* sem estado salvo */ }
@@ -184,11 +209,23 @@ function start(db) {
   if (PUSH_KEY) console.warn('[ch] CH_PUSH_KEY curta demais (mínimo 32 caracteres); modo ponte desligado.');
   if (!pullOn()) { console.log('[ch] integração com o CH desligada (defina CH_PUSH_KEY para a ponte).'); return; }
   setTimeout(() => sync(db), 3000);
-  setInterval(() => sync(db), CFG.everyMin * 60e3).unref();
+  if (!CFG.horarios.length) { setInterval(() => sync(db), CFG.everyMin * 60e3).unref(); return; }
+  console.log(`[ch] busca direta nos horários ${CFG.horarios.map(hhmm).join(', ')} (Brasília).`);
+  const agenda = () => setTimeout(() => { sync(db); agenda(); }, Math.max(1000, nextRun() - Date.now() + 1000)).unref();
+  agenda();
+}
+
+// atrasado: passou mais de 30 min de um horário agendado e nada chegou desde então
+function late() {
+  if (!configured() || !state.last_ok) return false;
+  if (!CFG.horarios.length) return Date.now() - state.last_ok > Math.max(60, CFG.everyMin * 4) * 60e3;
+  const ref = prevRun(Date.now() - 30 * 60e3);
+  return state.last_ok < ref - 10 * 60e3;
 }
 
 const status = () => ({
-  configured: configured(), mode: mode(), every_min: pushOn() ? 15 : CFG.everyMin,
+  configured: configured(), mode: mode(), every_min: CFG.everyMin,
+  horarios: CFG.horarios.map(hhmm), next_run: CFG.horarios.length ? nextRun() : null, late: late(),
   host: mode() === 'direto' ? new URL(CFG.url).host : null, insecure: mode() === 'direto' && CFG.url.startsWith('http://'), ...state,
 });
 

@@ -41,16 +41,17 @@ A integração usa o módulo **Integrador BI** do CH. A tela **Contas a pagar** 
 
 ### Modo ponte (recomendado)
 
-O CH fica na rede interna da loja. O script `public/ponte-ch.ps1` roda no servidor da loja: a cada 15 minutos, lê os títulos no CH (localhost) e **envia** para `POST /api/ch/push` por HTTPS. Nenhuma porta da loja fica aberta.
+O CH fica na rede interna da loja. O script `public/ponte-ch.ps1` roda no servidor da loja: às 8:30, 12:00, 15:00 e 18:00, lê os títulos no CH (localhost) e **envia** para `POST /api/ch/push` por HTTPS. Nenhuma porta da loja fica aberta.
 
 1. Copie `ponte-ch.ps1` (também disponível em `https://painel.corsani.com.br/ponte-ch.ps1`) para `C:\CorsaniPonte` no servidor da loja e preencha token e CNPJ no topo.
 2. Rode uma vez: `powershell -ExecutionPolicy Bypass -File C:\CorsaniPonte\ponte-ch.ps1`. Ele cria `chave-ponte.txt` e mostra a linha `CH_PUSH_KEY=...`.
 3. No Easypanel, em **Ambiente**, defina `CH_PUSH_KEY` com esse valor e clique em Implantar.
-4. Rode o script de novo e agende no Windows:
-   `schtasks /Create /TN "Corsani - Ponte CH" /SC MINUTE /MO 15 /RU SYSTEM /RL HIGHEST /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\CorsaniPonte\ponte-ch.ps1" /F`
+4. Rode o script de novo (PowerShell como administrador). Ele envia os títulos e cria sozinho a tarefa agendada **Corsani - Ponte CH**, todos os dias nos horários de `$Horarios` (8:30, 12:00, 15:00 e 18:00). Se o servidor estiver desligado num horário, a tarefa roda assim que ele ligar.
+
+Para mudar os horários, edite `$Horarios` no script e rode-o de novo. No painel, defina `CH_HORARIOS` com os mesmos horários (padrão `08:30,12:00,15:00,18:00`): é por eles que a tela avisa quando um envio não chegou.
 
 O token do CH fica só no servidor da loja. A chave da ponte (64 caracteres) só permite enviar títulos; chaves erradas bloqueiam o IP por 30 min após 20 tentativas. O log fica em `C:\CorsaniPonte\ponte-ch.log`.
 
 ### Modo busca direta (alternativo)
 
-Só funciona se o CHServerWeb estiver acessível pela internet. Em **Ambiente**: `CH_URL`, `CH_TOKEN`, `CH_CNPJ` (só números), `CH_EMPRESA=1`, `CH_SYNC_MIN=15`. Se `CH_PUSH_KEY` estiver definida, o modo ponte tem prioridade.
+Só funciona se o CHServerWeb estiver acessível pela internet. Em **Ambiente**: `CH_URL`, `CH_TOKEN`, `CH_CNPJ` (só números), `CH_EMPRESA=1` e, opcionalmente, `CH_HORARIOS=08:30,12:00,15:00,18:00` (deixe vazio para usar `CH_SYNC_MIN`, a cada N minutos). Se `CH_PUSH_KEY` estiver definida, o modo ponte tem prioridade.
