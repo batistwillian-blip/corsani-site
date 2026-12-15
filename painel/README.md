@@ -2,7 +2,7 @@
 
 Painel em `painel.corsani.com.br` para lançar as entradas de caixa do dia e acompanhar os números.
 
-- **Painel:** total do período comparado com o período anterior, média por dia, melhor dia, entradas por dia ou semana, total por mês, média por dia da semana e divisão por forma de pagamento.
+- **Panorama (tela inicial):** placar do mês (faturamento, meta ou mínimo para pagar as contas, projeção, média de 30 dias, a pagar e saldo previsto), indicadores de saúde em verde, amarelo e vermelho, resultado gerencial (entradas × pagamentos e DRE estimado pelo markup), financeiro dos próximos 30 dias e, embaixo, a análise de vendas por período (total, médias, ritmo, calendário, dia da semana, maiores dias, destaques e forma de pagamento). Resultado e financeiro só aparecem para administradores.
 - **Lançamentos:** data, valor, forma de pagamento e observação. Mostra o total do dia e a lista do mês, que pode ser exportada em CSV para o Excel.
 - **Importar** (admin): carrega um CSV `data;valor;forma;observacao`.
 - **Usuários** (admin): administradores fazem tudo; operadores lançam, editam e consultam, mas não excluem.

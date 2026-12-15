@@ -235,10 +235,10 @@
     const all = await loadAll();
     const map = byDay(all);
     const fin = S.user.role === 'admin' ? await loadAp().catch(() => false) : false;
-    renderPulse(map);
-    $('#p-ap').hidden = !fin; $('#fin').hidden = !fin; $('.pulse-grid').classList.toggle('four', fin);
-    if (fin) { renderPulseAp(map); drawFin(map); }
     S.fin = fin;
+    renderExec(map, fin); renderHealth(map, fin);
+    $('#fin').hidden = !fin; $('#res').hidden = !fin;
+    if (fin) { drawFin(map); drawDre(map); }
 
     const rows = inRange(all, P.from, P.to);
     const days = byDay(rows);
@@ -272,63 +272,142 @@
     drawMethods(rows);
   }
 
-  // ---------- Pulso do mês (sempre o mês atual) ----------
-  function renderPulse(map) {
-    const t = todaySP(), ms = monthStart(t), me = monthEnd(t), mk = t.slice(0, 7);
-    const pms = addMonths(ms, -1), pSame = addMonths(t, -1), pme = monthEnd(pms);
-    const mtdDays = daysIn(map, ms, t), mtd = sumDays(mtdDays);
-    const prevSame = sumDays(daysIn(map, pms, pSame)), prevFull = sumDays(daysIn(map, pms, pme));
-    const exp = weekdayExpect(map, t);
-    const todayV = map.get(t) || 0;
-    let remaining = 0, remDays = 0;
-    for (let d = todayV ? addDays(t, 1) : t; d <= me; d = addDays(d, 1)) if (isWorkday(d)) { remaining += exp(wday(d)); remDays++; }
-    const proj = mtd + remaining;
-    let wdTotal = 0, wdDone = 0; for (let d = ms; d <= me; d = addDays(d, 1)) if (isWorkday(d)) { wdTotal++; if (d < t || (d === t && todayV)) wdDone++; }
-    const meta = metaFor(mk);
-    const isAdmin = S.user.role === 'admin';
-    $('#pulse-sub').textContent = `${monthName(ms)} · dia ${+t.slice(8)} · ${wdDone} de ${wdTotal} dias úteis`;
+  // ---------- Panorama: placar executivo ----------
+  function spark(vals, cls = '') {
+    const v = vals.map((x) => (Number.isFinite(x) ? x : 0));
+    if (v.length < 2) return '';
+    const lo = Math.min(0, ...v), hi = Math.max(...v, 1), W = 120, H = 34;
+    const X = (i) => (i / (v.length - 1)) * W, Y = (x) => H - 2 - ((x - lo) / (hi - lo || 1)) * (H - 4);
+    const d = v.map((x, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(x).toFixed(1)}`).join('');
+    return `<svg class="spk ${cls}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><path class="spk-a" d="${d}L${W},${H}L0,${H}Z"/><path class="spk-l" d="${d}"/><circle class="spk-d" cx="${X(v.length - 1)}" cy="${Y(v.at(-1))}" r="2.6"/></svg>`;
+  }
+  const dlt = (cur, old, lbl) => (old ? `<span class="dl ${cur >= old ? 'up' : 'down'}">${cur >= old ? '▲' : '▼'} ${pct(Math.abs((cur - old) / old))}</span> <span class="dl-l">${lbl}</span>` : '');
+  function monthTotals(map) { const m = new Map(); for (const [d, v] of map) { const k = monthStart(d); m.set(k, (m.get(k) || 0) + v); } return m; }
+  function execData(map) {
+    const t = todaySP(), ms = monthStart(t), me = monthEnd(t), pms = addMonths(ms, -1);
+    const mtd = sumDays(daysIn(map, ms, t)), prevSame = sumDays(daysIn(map, pms, addMonths(t, -1))), prevFull = sumDays(daysIn(map, pms, monthEnd(pms)));
+    const yoySame = sumDays(daysIn(map, addMonths(ms, -12), addMonths(t, -12)));
+    const exp = weekdayExpect(map, t), todayV = map.get(t) || 0;
+    let remaining = 0, remDays = 0, wdTotal = 0, wdDone = 0;
+    for (let d = ms; d <= me; d = addDays(d, 1)) if (isWorkday(d)) { wdTotal++; if (d < t || (d === t && todayV)) wdDone++; else { remaining += exp(wday(d)); remDays++; } }
+    return { t, ms, me, pms, mtd, prevSame, prevFull, yoySame, exp, todayV, remaining, remDays, wdTotal, wdDone, proj: mtd + remaining };
+  }
+  function renderExec(map, fin) {
+    const x = execData(map), { t, ms, me } = x, isAdmin = S.user.role === 'admin', mName = F_MONTH.format(s2d(ms)).split(' ')[0];
+    const when = (ms2) => new Date(ms2).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    let last = null; for (const d of map.keys()) if (d <= t && (!last || d > last)) last = d;
+    $('#pano-sub').textContent = `${cap(F_LONG.format(s2d(t)))} · dia útil ${x.wdDone} de ${x.wdTotal}${last ? ` · caixa lançado até ${fmtShort(last)}` : ''}`;
+    $('#pano-sync').innerHTML = fin && AP.sync?.last_ok ? `<i class="dot ${AP.sync.late || AP.sync.last_error ? 'bad' : 'ok'}"></i>CH atualizado ${when(AP.sync.last_ok)}` : '';
 
-    // card principal: acumulado + meta
-    let metaHtml = '';
-    if (meta) {
-      const prog = mtd / meta, ideal = wdTotal ? wdDone / wdTotal : 0;
-      const falta = Math.max(0, meta - mtd);
-      metaHtml = `
-        <div class="goal">
-          <div class="goal-top"><span>Meta <b>${brl0(meta)}</b></span><span><b>${pct(Math.min(prog, 9.99))}</b> atingido</span></div>
-          <div class="bar" role="img" aria-label="${pct(prog)} da meta"><span class="bar-f" data-w="${Math.min(prog, 1) * 100}"></span><span class="bar-m" data-l="${ideal * 100}" title="Onde deveria estar hoje"></span></div>
-          <div class="goal-foot">${falta ? `Faltam <b>${brl0(falta)}</b>${remDays ? ` · <b>${brl0(falta / remDays)}</b> por dia nos ${remDays} dias úteis restantes` : ''}` : '<b>Meta batida!</b>'}${isAdmin ? ' · <button type="button" class="linkbtn inv" data-meta>alterar meta</button>' : ''}</div>
-        </div>`;
-    } else if (isAdmin) {
-      metaHtml = '<div class="goal"><button type="button" class="btn btn-y btn-sm" data-meta>Definir meta do mês</button></div>';
+    // meta: a definida pelo administrador ou, sem ela, o mínimo para pagar as contas que vencem no mês
+    let meta = metaFor(t.slice(0, 7)), metaLbl = 'Meta do mês', auto = false;
+    if (!meta && fin) {
+      const contas = apSum(AP.rows.filter((r) => r.vencimento >= ms && r.vencimento <= me)) + apSum(AP.rows.filter((r) => apOpen(r) && r.vencimento < ms));
+      if (contas) { meta = contas; metaLbl = 'Mínimo para pagar as contas do mês'; auto = true; }
     }
-    $('#p-month').innerHTML = `
-      <span class="lbl">Acumulado em ${esc(F_MONTH.format(s2d(ms)).split(' ')[0])} até hoje</span>
-      <span class="big" title="${brl(mtd)}">${brl0(mtd)}</span>
-      <span class="sub">${deltaHtml(mtd, prevSame, `mesmo ponto de ${F_MONTH.format(s2d(pms)).split(' ')[0]} (${brl0(prevSame)})`)}</span>
-      ${metaHtml}`;
-    const bf = $('#p-month .bar-f'); if (bf) bf.style.width = bf.dataset.w + '%';
-    const bm = $('#p-month .bar-m'); if (bm) bm.style.left = bm.dataset.l + '%';
+    const prog = meta ? x.mtd / meta : 0, ideal = x.wdTotal ? x.wdDone / x.wdTotal : 0, falta = Math.max(0, meta - x.mtd);
+    $('#ex-main').innerHTML = `
+      <span class="lbl">Faturamento de ${esc(mName)} · até hoje</span>
+      <span class="big" title="${brl(x.mtd)}">${brl0(x.mtd)}</span>
+      <div class="dls">${dlt(x.mtd, x.prevSame, `vs. mesmo ponto de ${esc(F_MONTH.format(s2d(x.pms)).split(' ')[0])}`)}${x.yoySame ? `<span class="sep"></span>${dlt(x.mtd, x.yoySame, `vs. ${esc(monShort(ms))}/${String(+ms.slice(0, 4) - 1).slice(2)}`)}` : ''}</div>
+      ${meta ? `<div class="ex-goal">
+        <div class="eg-top"><span>${metaLbl}${auto ? ' <small>(sem meta definida)</small>' : ''}</span><b>${brl0(meta)}</b></div>
+        <div class="bar"><span class="bar-f" data-w="${Math.min(prog, 1) * 100}"></span><span class="bar-m" data-l="${ideal * 100}" title="Onde deveria estar hoje"></span></div>
+        <div class="eg-foot"><span><b>${pct(Math.min(prog, 9.99))}</b> atingido · esperado hoje ${pct(ideal)}</span><span>${falta ? `Faltam <b>${brl0(falta)}</b>${x.remDays ? ` · <b>${brl0(falta / x.remDays)}</b>/dia` : ''}` : '<b>Meta batida!</b>'}</span></div>
+      </div>` : ''}
+      ${isAdmin ? `<button type="button" class="linkbtn inv" data-meta>${metaFor(t.slice(0, 7)) ? 'Alterar meta do mês' : 'Definir meta do mês'}</button>` : ''}`;
+    applyDims($('#ex-main'));
 
-    // projeção
-    const projVsPrev = prevFull ? (proj - prevFull) / prevFull : null;
-    $('#p-proj').innerHTML = `
-      <span class="lbl">Projeção para o fechamento</span>
-      <span class="mid">${brl0(proj)}</span>
-      <span class="sub">${projVsPrev == null ? '' : `<span class="delta ${projVsPrev >= 0 ? 'up' : 'down'}">${projVsPrev >= 0 ? '▲' : '▼'} ${pct(Math.abs(projVsPrev))}</span> vs. ${esc(F_MONTH.format(s2d(pms)).split(' ')[0])} (${brl0(prevFull)})`}</span>
-      ${meta ? `<span class="tag-st ${proj >= meta ? 'ok' : 'no'}">${proj >= meta ? '✓ No ritmo para bater a meta' : `✕ Abaixo da meta em ${brl0(meta - proj)}`}</span>` : ''}
-      <span class="note">Acumulado + ${remDays} dia(s) útil(eis) restantes, estimados pela média de cada dia da semana nos últimos 90 dias.</span>`;
+    // cartões
+    const mt = monthTotals(map), months = []; for (let k = addMonths(ms, -11); k <= ms; k = addMonths(k, 1)) months.push(k === ms ? x.proj : mt.get(k) || 0);
+    const d30 = [], p30 = []; for (let i = 30; i >= 1; i--) d30.push(map.get(addDays(t, -i)) || 0);
+    for (let i = 60; i >= 31; i--) p30.push(map.get(addDays(t, -i)) || 0);
+    const avgN = (a) => { const n = a.filter((v) => v > 0); return n.length ? n.reduce((p, c) => p + c, 0) / n.length : 0; };
+    const a30 = avgN(d30), a60 = avgN(p30);
+    const card = (cls, lbl, val, sub, sp, title = '') => `<article class="ex-c ${cls}"><span class="lbl">${lbl}</span><span class="val"${title ? ` title="${title}"` : ''}>${val}</span><span class="sub">${sub}</span>${sp}</article>`;
+    const cards = [
+      card('', 'Projeção de fechamento', brl0(x.proj), x.prevFull ? dlt(x.proj, x.prevFull, `vs. ${esc(F_MONTH.format(s2d(x.pms)).split(' ')[0])}`) : `${x.remDays} dias úteis restantes`, spark(months), ''),
+      card('', 'Média diária · 30 dias', brl0(a30), a60 ? dlt(a30, a60, '30 dias anteriores') : 'dias com movimento', spark(d30)),
+    ];
+    if (fin) {
+      const open = AP.rows.filter(apOpen), venc = apSum(open.filter((r) => r.vencimento < t)), ate = apSum(open.filter((r) => r.vencimento <= me));
+      const wk = []; const mon = addDays(t, -((wday(t) + 6) % 7)); for (let i = 0; i < 8; i++) { const a = addDays(mon, i * 7); wk.push(apSum(open.filter((r) => r.vencimento >= a && r.vencimento <= addDays(a, 6)))); }
+      const pagoMes = apSum(AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= ms && r.data_pagamento <= t));
+      const saldo = x.proj - pagoMes - ate;
+      const sal = []; for (let k = addMonths(ms, -5); k < ms; k = addMonths(k, 1)) { const b = monthEnd(k); sal.push((mt.get(k) || 0) - apSum(AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= k && r.data_pagamento <= b))); } sal.push(saldo);
+      cards.push(card(venc ? 'warn' : '', 'A pagar até o fim do mês', brl0(ate), venc ? `<span class="dl down">${brl0(venc)} vencidos</span>` : 'nada vencido', spark(wk, 'red')));
+      cards.push(card(saldo < 0 ? 'neg' : 'pos', 'Saldo previsto do mês', `${saldo < 0 ? '−' : '+'} ${brl0(Math.abs(saldo))}`, `entradas ${compact(x.proj)} − saídas ${compact(pagoMes + ate)}`, spark(sal, saldo < 0 ? 'red' : 'green')));
+    } else {
+      const expT = x.exp(wday(t));
+      cards.push(card('', `Hoje · ${esc(F_WD.format(s2d(t)).replace('.', ''))}`, x.todayV ? brl0(x.todayV) : '—', x.todayV ? dlt(x.todayV, expT, 'vs. média do dia') : `esperado ${brl0(expT)}`, ''));
+      let best = null; for (const [d, v] of daysIn(map, ms, t)) if (!best || v > best[1]) best = [d, v];
+      cards.push(card('', 'Melhor dia do mês', best ? brl0(best[1]) : '—', best ? esc(cap(F_LONG.format(s2d(best[0])))) : 'sem lançamentos', ''));
+    }
+    $('#ex-cards').innerHTML = cards.join('');
+  }
 
-    // hoje
-    const expT = exp(wday(t));
-    let last = null; for (const [d, v] of map) if (d < t && (!last || d > last[0])) last = [d, v];
-    $('#p-today').innerHTML = !isWorkday(t) && !todayV
-      ? `<span class="lbl">Hoje</span><span class="mid">Domingo</span><span class="sub">Loja fechada.</span>${last ? `<span class="note">Último dia com movimento: ${esc(F_LONG.format(s2d(last[0])))}, ${brl(last[1])}.</span>` : ''}`
-      : `<span class="lbl">Hoje · ${esc(F_WD.format(s2d(t)).replace('.', ''))}</span>
-         <span class="mid${todayV ? '' : ' sm'}">${todayV ? brl(todayV) : 'Sem lançamento'}</span>
-         <span class="sub">${todayV ? deltaHtml(todayV, expT, `média de ${WD[wday(t)].toLowerCase()} (${brl0(expT)})`) : `Esperado para ${WD[wday(t)].toLowerCase()}: <b>${brl0(expT)}</b>`}</span>
-         ${last ? `<span class="note">Último dia: ${esc(F_LONG.format(s2d(last[0])))}, <b>${brl(last[1])}</b>.</span>` : ''}
-         <a class="btn btn-y btn-sm" href="#lancamentos">Lançar entrada</a>`;
+  // ---------- Panorama: indicadores de saúde ----------
+  function renderHealth(map, fin) {
+    const x = execData(map), t = x.t, tiles = [];
+    const tile = (st, lbl, val, txt) => tiles.push(`<article class="hl-t is-${st}"><span class="hl-s" aria-hidden="true"></span><span class="lbl">${lbl}</span><b>${val}</b><p>${txt}</p><span class="sr">Situação: ${st === 'ok' ? 'em ordem' : st === 'warn' ? 'atenção' : 'crítica'}</span></article>`);
+    const meta = metaFor(t.slice(0, 7));
+    if (meta) { const r = x.proj / meta; tile(r >= 1 ? 'ok' : r >= 0.9 ? 'warn' : 'bad', 'Ritmo da meta', pct(r), `A projeção de ${brl0(x.proj)} ${r >= 1 ? 'bate' : 'fica abaixo d'}a meta de ${brl0(meta)}.`); }
+    else if (x.prevFull) { const r = x.proj / x.prevFull; tile(r >= 1 ? 'ok' : r >= 0.92 ? 'warn' : 'bad', 'Ritmo do mês', signPct(r - 1), `Projeção de ${brl0(x.proj)} contra ${brl0(x.prevFull)} no mês passado.`); }
+    const sumR = (a, b) => sumDays(daysIn(map, a, b)), cnt = (a, b) => daysIn(map, a, b).length;
+    const a90 = cnt(addDays(t, -90), addDays(t, -1)) ? sumR(addDays(t, -90), addDays(t, -1)) / cnt(addDays(t, -90), addDays(t, -1)) : 0;
+    const b90 = cnt(addDays(t, -180), addDays(t, -91)) ? sumR(addDays(t, -180), addDays(t, -91)) / cnt(addDays(t, -180), addDays(t, -91)) : 0;
+    if (a90 && b90) { const r = a90 / b90 - 1; tile(r >= 0 ? 'ok' : r >= -0.08 ? 'warn' : 'bad', 'Tendência · 90 dias', signPct(r), `Média de ${brl0(a90)} por dia contra ${brl0(b90)} nos 90 dias anteriores.`); }
+    const y1 = sumR(addDays(t, -30), addDays(t, -1)), y0 = sumR(addMonths(addDays(t, -30), -12), addMonths(addDays(t, -1), -12));
+    if (y0) { const r = y1 / y0 - 1; tile(r >= 0 ? 'ok' : r >= -0.05 ? 'warn' : 'bad', 'Comparação anual', signPct(r), `Últimos 30 dias: ${brl0(y1)}, contra ${brl0(y0)} no mesmo período do ano passado.`); }
+    if (fin) {
+      const open = AP.rows.filter(apOpen), venc = open.filter((r) => r.vencimento < t), vv = apSum(venc), semana = weeklyCashAvg();
+      tile(!vv ? 'ok' : semana && vv < semana * 0.5 ? 'warn' : 'bad', 'Contas em dia', vv ? brl0(vv) : 'Em dia', vv ? `${plural(venc.length, 'título')} vencido${venc.length > 1 ? 's' : ''}, o mais antigo de ${fmtShort(venc[0].vencimento)}.` : 'Nenhum título vencido no CH.');
+      let e = 0; for (let i = 0; i <= 30; i++) { const d = addDays(t, i); if (isWorkday(d) && !(i === 0 && x.todayV)) e += x.exp(wday(d)); }
+      const o = apSum(open.filter((r) => r.vencimento <= addDays(t, 30))), c = o ? e / o : 9.99;
+      tile(c >= 1.1 ? 'ok' : c >= 1 ? 'warn' : 'bad', 'Cobertura · 30 dias', o ? pct(Math.min(c, 9.99)) : '—', o ? `Entradas previstas de ${brl0(e)} para ${brl0(o)} em contas (com vencidos).` : 'Sem contas nos próximos 30 dias.');
+      const pg = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= addDays(t, -90)), vp = apSum(pg), vl = apSum(pg.filter((r) => r.data_pagamento > r.vencimento));
+      if (pg.length) { const r = 1 - vl / vp; tile(r >= 0.9 ? 'ok' : r >= 0.75 ? 'warn' : 'bad', 'Pontualidade', pct(r), `do valor pago nos últimos 90 dias saiu até o vencimento.`); }
+      const lm = addMonths(monthStart(t), -1), d = dreMonth(map, lm);
+      if (d && d.fat) tile(d.res >= 0 ? (d.res / d.fat >= 0.05 ? 'ok' : 'warn') : 'bad', 'Resultado estimado', pct(d.res / d.fat), `Margem de ${esc(monthName(lm).split(' ')[0].toLowerCase())} depois de mercadoria e despesas (markup ${NUM.format(AP.cfg.markup)}%).`);
+    }
+    $('#health').innerHTML = tiles.length ? tiles.join('') : '<div class="empty">Lance mais dias de caixa para calcular os indicadores.</div>';
+  }
+
+  // ---------- Panorama: DRE gerencial estimado ----------
+  function dreMonth(map, k) {
+    const t = todaySP(), b = monthEnd(k) < t ? monthEnd(k) : t, mk = AP.cfg.markup / 100;
+    const fat = sumDays(daysIn(map, k, b));
+    const paid = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= k && r.data_pagamento <= b);
+    const merc = apSum(paid.filter(isMerc)), desp = apSum(paid.filter((r) => !isMerc(r))), extra = AP.cfg.extras_cents || 0;
+    const cmv = fat / (1 + mk), lb = fat - cmv, res = lb - desp - extra;
+    return { k, fat, cmv, lb, desp, extra, res, merc, caixa: fat - merc - desp - extra, parcial: b < monthEnd(k) };
+  }
+  function drawDre(map) {
+    const t = todaySP(), m0 = monthStart(t);
+    let firstAp = null; for (const r of AP.rows) if (r.data_pagamento && (!firstAp || r.data_pagamento < firstAp)) firstAp = r.data_pagamento;
+    const apM = firstAp ? (firstAp.slice(8) === '01' ? monthStart(firstAp) : addMonths(monthStart(firstAp), 1)) : m0;
+    const cols = []; for (let k = [addMonths(m0, -5), apM].sort().at(-1); k <= m0; k = addMonths(k, 1)) cols.push(dreMonth(map, k));
+    $('#dre-h').textContent = `Markup ${NUM.format(AP.cfg.markup)}% · margem bruta ${pct(AP.cfg.markup / (100 + AP.cfg.markup))}`;
+    $('#res-sub').textContent = 'Estimativa a partir do caixa lançado e dos títulos pagos no CH';
+    const tot = cols.filter((c) => !c.parcial).reduce((a, c) => { for (const k of ['fat', 'cmv', 'lb', 'desp', 'extra', 'res', 'merc', 'caixa']) a[k] = (a[k] || 0) + c[k]; return a; }, {});
+    const nFull = cols.filter((c) => !c.parcial).length;
+    const v = (n, neg) => `${neg && n ? '− ' : ''}${brl0(Math.abs(n))}`;
+    const row = (cls, lbl, key, neg, fmt) => `<tr class="${cls}"><th scope="row">${lbl}</th>${cols.map((c) => `<td>${fmt ? fmt(c) : v(c[key], neg)}</td>`).join('')}${nFull ? `<td class="tot">${fmt ? fmt(tot) : v(tot[key], neg)}</td>` : ''}</tr>`;
+    const mg = (c) => (c.fat ? `<span class="${c.res < 0 ? 'neg' : 'pos'}">${pct(c.res / c.fat)}</span>` : '—');
+    const sal = (c) => `<span class="${c.caixa < 0 ? 'neg' : 'pos'}">${c.caixa < 0 ? '− ' : '+ '}${brl0(Math.abs(c.caixa))}</span>`;
+    $('#dre').innerHTML = `<table class="dre"><thead><tr><th></th>${cols.map((c) => `<th scope="col">${esc(cap(monShort(c.k)))}/${c.k.slice(2, 4)}${c.parcial ? '<small>parcial</small>' : ''}</th>`).join('')}${nFull ? `<th class="tot" scope="col">Total<small>${nFull} meses fechados</small></th>` : ''}</tr></thead><tbody>
+      ${row('main', 'Faturamento (entradas de caixa)', 'fat')}
+      ${row('', '(−) Custo da mercadoria vendida', 'cmv', true)}
+      ${row('sub', '= Lucro bruto', 'lb')}
+      ${row('', '(−) Despesas pagas no CH', 'desp', true)}
+      ${AP.cfg.extras_cents ? row('', '(−) Despesas fora do CH', 'extra', true) : ''}
+      ${row('res', '= Resultado estimado', 'res', false, (c) => `<span class="${c.res < 0 ? 'neg' : 'pos'}">${c.res < 0 ? '− ' : ''}${brl0(Math.abs(c.res))}</span>`)}
+      ${row('pctr', 'Margem líquida', null, false, mg)}
+      <tr class="gap"><td colspan="${cols.length + 2}"></td></tr>
+      ${row('memo', 'Compras de mercadoria pagas', 'merc')}
+      ${row('memo', 'Saldo de caixa (entradas − pagamentos)', null, false, sal)}
+    </tbody></table>
+    <p class="muted">Custo da mercadoria estimado pelo markup (faturamento ÷ ${NUM.format(1 + AP.cfg.markup / 100)}). Despesas são os títulos pagos no CH fora dos planos marcados como mercadoria${AP.cfg.extras_cents ? ', mais as despesas fora do CH informadas' : ''}. Ajuste em <a href="#pagar">Contas a pagar → Ajustes da análise</a>.</p>`;
   }
 
   // ---------- Caixa × contas a pagar (administradores) ----------
@@ -339,21 +418,6 @@
       AP.rows = data.rows.filter((r) => r.ativo); AP.sync = data.sync; AP.cfg = data.config; apLoadedAt = Date.now();
     }
     return AP.rows.length > 0;
-  }
-  function renderPulseAp(map) {
-    const t = todaySP(), me = monthEnd(t), exp = weekdayExpect(map, t), todayV = map.get(t) || 0;
-    let prev = 0, dias = 0;
-    for (let d = todayV ? addDays(t, 1) : t; d <= me; d = addDays(d, 1)) if (isWorkday(d)) { prev += exp(wday(d)); dias++; }
-    const open = AP.rows.filter(apOpen), venc = apSum(open.filter((r) => r.vencimento < t));
-    const resto = apSum(open.filter((r) => r.vencimento >= t && r.vencimento <= me)), total = venc + resto;
-    const cob = total ? prev / total : Infinity;
-    const next = mvCalc(addMonths(monthStart(t), 1));
-    $('#p-ap').innerHTML = `
-      <span class="lbl">Contas até o fim do mês</span>
-      <span class="mid">${brl0(total)}</span>
-      <span class="sub">${venc ? `<b class="no">${brl0(venc)} vencidos</b> + ` : ''}${brl0(resto)} a vencer até ${fmtShort(me)}</span>
-      <span class="tag-st ${cob >= 1 ? 'ok' : 'no'}">${!total ? '✓ Nada a pagar no mês' : cob >= 1 ? `✓ Entradas previstas cobrem ${pct(Math.min(cob, 9.99))}` : `✕ Entradas previstas cobrem só ${pct(cob)}`}</span>
-      <span class="note">${dias ? `Precisa entrar <b>${brl0(total / dias)}</b> por dia útil para pagar tudo. ` : ''}Meta mínima de ${esc(monthName(next.a).split(' ')[0].toLowerCase())}: <a href="#pagar"><b>${brl0(next.meta)}</b></a>.</span>`;
   }
   // barras agrupadas: groups [{label, vals:[...], cls:[...], tip, foot, footCls}]
   function groupChart(box, groups, opt = {}) {

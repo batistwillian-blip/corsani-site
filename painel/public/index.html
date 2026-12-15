@@ -53,8 +53,59 @@
   <main class="main">
     <!-- PAINEL -->
     <section class="view" id="v-painel" hidden>
-      <header class="vhead">
-        <div><span class="band navy">Entradas de caixa</span><h1>Painel</h1></div>
+      <header class="vhead pano-head">
+        <div><span class="band navy">Visão geral da empresa</span><h1>Panorama</h1><p class="pano-sub" id="pano-sub"></p></div>
+        <div class="pano-acts"><span class="pano-sync" id="pano-sync"></span><a class="btn btn-y btn-sm" href="#lancamentos">Lançar entrada</a></div>
+      </header>
+
+      <!-- placar executivo -->
+      <section class="exec" aria-label="Resumo do mês">
+        <div class="exec-main" id="ex-main"></div>
+        <div class="exec-cards" id="ex-cards"></div>
+      </section>
+
+      <!-- saúde -->
+      <section class="pano-sec">
+        <div class="sec-h"><h2>Indicadores de saúde</h2><span class="hint">Verde: em ordem · amarelo: atenção · vermelho: agir agora</span></div>
+        <div class="health" id="health"></div>
+      </section>
+
+      <!-- resultado (administradores) -->
+      <section class="pano-sec admin-only" id="res" hidden>
+        <div class="sec-h"><h2>Resultado gerencial</h2><span class="hint" id="res-sub"></span></div>
+        <div class="grid2">
+          <article class="card span2">
+            <div class="card-h"><h2>Entradas × pagamentos por mês</h2><span class="hint">Mês atual e próximo com previsão · saldo embaixo de cada mês</span></div>
+            <div class="legend" id="l-fin"></div>
+            <div class="chart" id="c-fin"></div>
+          </article>
+          <article class="card span2">
+            <div class="card-h"><h2>DRE gerencial estimado</h2><span class="hint" id="dre-h"></span></div>
+            <div class="dre-wrap" id="dre"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- financeiro (administradores) -->
+      <section class="pano-sec admin-only" id="fin" hidden>
+        <div class="sec-h"><h2>Financeiro · próximos 30 dias</h2><span class="hint">Títulos do CH × entradas previstas</span><a class="linkbtn sec-link" href="#pagar">Abrir contas a pagar →</a></div>
+        <div class="grid2">
+          <article class="card">
+            <div class="card-h"><h2>Fluxo acumulado</h2><span class="hint" id="h-cum"></span></div>
+            <div class="legend" id="l-cum"></div>
+            <div class="chart" id="c-cum"></div>
+          </article>
+          <article class="card">
+            <div class="card-h"><h2>Próximos vencimentos</h2><span class="hint">Vencidos e próximos 7 dias</span></div>
+            <div id="c-next"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- vendas detalhadas -->
+      <section class="pano-sec">
+        <div class="sales-h">
+          <div class="sec-h"><h2>Vendas · análise do período</h2></div>
         <div class="filters" role="group" aria-label="Período">
           <div class="seg" id="presets">
             <button type="button" data-p="mes">Este mês</button>
@@ -69,41 +120,10 @@
             <label for="f-to" class="sr">Até</label><input type="date" id="f-to">
           </div>
         </div>
-      </header>
-
-      <!-- Pulso do mês atual (independe do filtro) -->
-      <section class="pulse" aria-labelledby="pulse-t">
-        <div class="sec-h"><h2 id="pulse-t">Pulso do mês</h2><span class="hint" id="pulse-sub"></span></div>
-        <div class="pulse-grid">
-          <article class="pcard pc-main" id="p-month"></article>
-          <article class="pcard" id="p-proj"></article>
-          <article class="pcard" id="p-today"></article>
-          <article class="pcard pc-ap admin-only" id="p-ap" hidden></article>
         </div>
       </section>
 
-      <!-- caixa × contas a pagar (só administradores, com a integração do CH) -->
-      <section class="fin admin-only" id="fin" hidden>
-        <div class="sec-h"><h2>Caixa × contas a pagar</h2><span class="hint" id="fin-sub">Entradas de caixa e títulos do CH</span><a class="linkbtn" href="#pagar">Abrir contas a pagar →</a></div>
-        <div class="grid2">
-          <article class="card span2">
-            <div class="card-h"><h2>Entradas × pagamentos por mês</h2><span class="hint">Mês atual e próximo com previsão · saldo embaixo de cada mês</span></div>
-            <div class="legend" id="l-fin"></div>
-            <div class="chart" id="c-fin"></div>
-          </article>
-          <article class="card">
-            <div class="card-h"><h2>Fluxo acumulado · 30 dias</h2><span class="hint" id="h-cum"></span></div>
-            <div class="legend" id="l-cum"></div>
-            <div class="chart" id="c-cum"></div>
-          </article>
-          <article class="card">
-            <div class="card-h"><h2>Próximos vencimentos</h2><span class="hint">Vencidos e próximos 7 dias</span></div>
-            <div id="c-next"></div>
-          </article>
-        </div>
-      </section>
-
-      <div class="sec-h"><h2>Período selecionado</h2><span class="hint" id="period-sub"></span></div>
+      <p class="hint period-line" id="period-sub"></p>
       <div class="kpis" id="kpis"></div>
 
       <div class="grid2">
