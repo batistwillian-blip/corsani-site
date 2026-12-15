@@ -234,7 +234,11 @@
     else for (const b of $$('#presets button')) b.setAttribute('aria-pressed', String(b.dataset.p === P.preset));
     const all = await loadAll();
     const map = byDay(all);
+    const fin = S.user.role === 'admin' ? await loadAp().catch(() => false) : false;
     renderPulse(map);
+    $('#p-ap').hidden = !fin; $('#fin').hidden = !fin; $('.pulse-grid').classList.toggle('four', fin);
+    if (fin) { renderPulseAp(map); drawFin(map); }
+    S.fin = fin;
 
     const rows = inRange(all, P.from, P.to);
     const days = byDay(rows);
@@ -247,10 +251,11 @@
     for (const [d, v] of days) { if (!best || v > best[1]) best = [d, v]; if (!worst || v < worst[1]) worst = [d, v]; }
     const above = vals.filter((v) => v >= avg).length;
     const prevLbl = `${fmtShort(pf)} a ${fmtShort(pt)}`;
+    const yoyTotal = sumDays(daysIn(map, addMonths(P.from, -12), addMonths(P.to, -12)));
     $('#period-sub').textContent = `${fmtDate(P.from)} a ${fmtDate(P.to)} · comparado com ${prevLbl}`;
 
     $('#kpis').innerHTML = `
-      <div class="kpi hero"><div class="lbl">Total de entradas</div><div class="val" title="${brl(total)}">${brl(total)}</div><div class="sub">${deltaHtml(total, prevTotal, prevLbl)}</div></div>
+      <div class="kpi hero"><div class="lbl">Total de entradas</div><div class="val" title="${brl(total)}">${brl0(total)}</div><div class="sub">${deltaHtml(total, prevTotal, prevLbl)}${yoyTotal ? `<br>${deltaHtml(total, yoyTotal, 'mesmo período do ano passado')}` : ''}</div></div>
       <div class="kpi"><div class="lbl">Média por dia</div><div class="val">${brl0(avg)}</div><div class="sub">${deltaHtml(avg, prevAvg, 'anterior')}</div></div>
       <div class="kpi"><div class="lbl">Dia típico (mediana)</div><div class="val">${brl0(median(vals))}</div><div class="sub">${n ? `${above} de ${n} dias acima da média` : '—'}</div></div>
       <div class="kpi"><div class="lbl">Melhor dia</div><div class="val">${best ? brl0(best[1]) : '—'}</div><div class="sub">${best ? esc(cap(F_LONG.format(s2d(best[0])))) : 'sem lançamentos'}</div></div>
@@ -299,7 +304,7 @@
     }
     $('#p-month').innerHTML = `
       <span class="lbl">Acumulado em ${esc(F_MONTH.format(s2d(ms)).split(' ')[0])} até hoje</span>
-      <span class="big">${brl(mtd)}</span>
+      <span class="big" title="${brl(mtd)}">${brl0(mtd)}</span>
       <span class="sub">${deltaHtml(mtd, prevSame, `mesmo ponto de ${F_MONTH.format(s2d(pms)).split(' ')[0]} (${brl0(prevSame)})`)}</span>
       ${metaHtml}`;
     const bf = $('#p-month .bar-f'); if (bf) bf.style.width = bf.dataset.w + '%';
@@ -320,10 +325,153 @@
     $('#p-today').innerHTML = !isWorkday(t) && !todayV
       ? `<span class="lbl">Hoje</span><span class="mid">Domingo</span><span class="sub">Loja fechada.</span>${last ? `<span class="note">Último dia com movimento: ${esc(F_LONG.format(s2d(last[0])))}, ${brl(last[1])}.</span>` : ''}`
       : `<span class="lbl">Hoje · ${esc(F_WD.format(s2d(t)).replace('.', ''))}</span>
-         <span class="mid">${todayV ? brl(todayV) : 'Sem lançamento'}</span>
+         <span class="mid${todayV ? '' : ' sm'}">${todayV ? brl(todayV) : 'Sem lançamento'}</span>
          <span class="sub">${todayV ? deltaHtml(todayV, expT, `média de ${WD[wday(t)].toLowerCase()} (${brl0(expT)})`) : `Esperado para ${WD[wday(t)].toLowerCase()}: <b>${brl0(expT)}</b>`}</span>
          ${last ? `<span class="note">Último dia: ${esc(F_LONG.format(s2d(last[0])))}, <b>${brl(last[1])}</b>.</span>` : ''}
          <a class="btn btn-y btn-sm" href="#lancamentos">Lançar entrada</a>`;
+  }
+
+  // ---------- Caixa × contas a pagar (administradores) ----------
+  let apLoadedAt = 0;
+  async function loadAp(force) {
+    if (force || !apLoadedAt || Date.now() - apLoadedAt > 60e3) {
+      const t = todaySP(), data = await api('GET', `/api/pagar?from=${addDays(t, -400)}&to=${addDays(t, 400)}`);
+      AP.rows = data.rows.filter((r) => r.ativo); AP.sync = data.sync; AP.cfg = data.config; apLoadedAt = Date.now();
+    }
+    return AP.rows.length > 0;
+  }
+  function renderPulseAp(map) {
+    const t = todaySP(), me = monthEnd(t), exp = weekdayExpect(map, t), todayV = map.get(t) || 0;
+    let prev = 0, dias = 0;
+    for (let d = todayV ? addDays(t, 1) : t; d <= me; d = addDays(d, 1)) if (isWorkday(d)) { prev += exp(wday(d)); dias++; }
+    const open = AP.rows.filter(apOpen), venc = apSum(open.filter((r) => r.vencimento < t));
+    const resto = apSum(open.filter((r) => r.vencimento >= t && r.vencimento <= me)), total = venc + resto;
+    const cob = total ? prev / total : Infinity;
+    const next = mvCalc(addMonths(monthStart(t), 1));
+    $('#p-ap').innerHTML = `
+      <span class="lbl">Contas até o fim do mês</span>
+      <span class="mid">${brl0(total)}</span>
+      <span class="sub">${venc ? `<b class="no">${brl0(venc)} vencidos</b> + ` : ''}${brl0(resto)} a vencer até ${fmtShort(me)}</span>
+      <span class="tag-st ${cob >= 1 ? 'ok' : 'no'}">${!total ? '✓ Nada a pagar no mês' : cob >= 1 ? `✓ Entradas previstas cobrem ${pct(Math.min(cob, 9.99))}` : `✕ Entradas previstas cobrem só ${pct(cob)}`}</span>
+      <span class="note">${dias ? `Precisa entrar <b>${brl0(total / dias)}</b> por dia útil para pagar tudo. ` : ''}Meta mínima de ${esc(monthName(next.a).split(' ')[0].toLowerCase())}: <a href="#pagar"><b>${brl0(next.meta)}</b></a>.</span>`;
+  }
+  // barras agrupadas: groups [{label, vals:[...], cls:[...], tip, foot, footCls}]
+  function groupChart(box, groups, opt = {}) {
+    const W = Math.max(280, box.clientWidth || 600), H = opt.height || 280, m = { t: 22, r: 10, b: 46, l: 58 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b;
+    const maxV = Math.max(0, ...groups.flatMap((g) => g.vals));
+    if (!maxV) return empty(box);
+    const { max, step: tick } = niceScale(maxV), y = (v) => m.t + ih - (v / max) * ih;
+    const step = iw / groups.length, n = groups[0].vals.length, pad = Math.max(3, Math.min(step * 0.22, 16)), bw = Math.max(2, (step - pad) / n - 2);
+    const s = [`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(opt.label || '')}">`];
+    yAxis(s, m, W, y, max, tick);
+    const every = Math.max(1, Math.ceil(46 / step));
+    groups.forEach((g, i) => {
+      const x0 = m.l + i * step + pad / 2;
+      g.vals.forEach((v, j) => s.push(`<path class="b ${g.cls[j] || ''}" data-i="${i}" d="${barPath(x0 + j * (bw + 2), y(v), bw, m.t + ih - y(v))}"/>`));
+      const cx = m.l + i * step + step / 2;
+      if (i % every === 0 || g.force) {
+        s.push(`<text class="ax" x="${cx}" y="${H - 28}" text-anchor="middle">${esc(g.label)}</text>`);
+        if (g.foot && step >= 44) s.push(`<text class="ax ft ${g.footCls || ''}" x="${cx}" y="${H - 10}" text-anchor="middle">${esc(g.foot)}</text>`);
+      }
+    });
+    groups.forEach((g, i) => s.push(`<rect class="hit" data-i="${i}" x="${m.l + i * step}" y="${m.t}" width="${step}" height="${ih}"/>`));
+    s.push('</svg>');
+    box.innerHTML = s.join('');
+    const svg = box.firstChild; let last = null;
+    const over = (ev) => {
+      const h = ev.target.closest('.hit'); if (!h) return; const i = +h.dataset.i;
+      if (last !== i) { $$('.b.hov', svg).forEach((b) => b.classList.remove('hov')); $$(`.b[data-i="${i}"]`, svg).forEach((b) => b.classList.add('hov')); last = i; }
+      showTip(groups[i].tip, ev);
+    };
+    svg.addEventListener('pointermove', over); svg.addEventListener('pointerdown', over);
+    svg.addEventListener('pointerleave', () => { hideTip(); $$('.b.hov', svg).forEach((b) => b.classList.remove('hov')); last = null; });
+  }
+  function drawFin(map) {
+    const t = todaySP(), m0 = monthStart(t), exp = weekdayExpect(map, t), todayV = map.get(t) || 0, groups = [];
+    let firstCash = null; for (const d of map.keys()) if (!firstCash || d < firstCash) firstCash = d;
+    // o CH só manda ~6 meses para trás: começa no primeiro mês completo coberto pelos títulos
+    let firstAp = null; for (const r of AP.rows) if (!firstAp || r.vencimento < firstAp) firstAp = r.vencimento;
+    const apM = firstAp ? (firstAp.slice(8) === '01' ? monthStart(firstAp) : addMonths(monthStart(firstAp), 1)) : m0;
+    const startM = [addMonths(m0, -10), firstCash ? monthStart(firstCash) : m0, apM].sort().at(-1);
+    const paidIn = (a, b) => apSum(AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= a && r.data_pagamento <= b));
+    const futEnt = (a, b) => { let v = 0; for (let d = a; d <= b; d = addDays(d, 1)) if (isWorkday(d) && (d > t || (d === t && !todayV))) v += exp(wday(d)); return v; };
+    const open = AP.rows.filter(apOpen);
+    for (let k = startM; k <= addMonths(m0, 1); k = addMonths(k, 1)) {
+      const a = k, b = monthEnd(k), cur = k === m0, fut = k > m0;
+      const ent = [...map].filter(([d]) => d >= a && d <= b).reduce((x, [, v]) => x + v, 0) + (cur || fut ? futEnt(a, b) : 0);
+      let sai = paidIn(a, b);
+      if (cur) sai += apSum(open.filter((r) => r.vencimento <= b));
+      if (fut) sai = apSum(open.filter((r) => r.vencimento >= a && r.vencimento <= b));
+      const sal = ent - sai;
+      groups.push({ label: monShort(k) + (k.slice(5, 7) === '01' || k === startM ? ' ' + k.slice(2, 4) : ''), force: true, vals: [ent, sai],
+        cls: cur || fut ? ['lt', 'wl'] : ['', 'warn'], foot: (sal >= 0 ? '+' : '−') + compact(Math.abs(sal)), footCls: sal >= 0 ? 'pos' : 'neg',
+        tip: `<small>${esc(monthName(k))}${cur ? ' · realizado + previsto' : fut ? ' · previsão' : ''}</small><b>${sal >= 0 ? '+' : '−'} ${brl0(Math.abs(sal))}</b><small>Entradas: ${brl0(ent)}<br>${fut ? 'A pagar' : cur ? 'Pago + a pagar' : 'Pago'}: ${brl0(sai)}</small>` });
+    }
+    legend($('#l-fin'), [['nv', 'Entradas de caixa'], ['warn', 'Pagamentos (CH)'], ['lt', 'Entradas previstas'], ['wl', 'A pagar']]);
+    const narrow = ($('#c-fin').clientWidth || 600) < 560;
+    groupChart($('#c-fin'), narrow ? groups.slice(-5) : groups, { label: 'Entradas e pagamentos por mês', height: 300 });
+    drawCum(map); drawNext();
+  }
+  function drawCum(map) {
+    const t = todaySP(), exp = weekdayExpect(map, t), todayV = map.get(t) || 0, open = AP.rows.filter(apOpen);
+    const pts = []; let e = 0, o = apSum(open.filter((r) => r.vencimento < t)), neg = null;
+    for (let i = 0; i <= 30; i++) {
+      const d = addDays(t, i);
+      if (isWorkday(d) && !(i === 0 && todayV)) e += exp(wday(d));
+      if (i === 0 && todayV) e += todayV;
+      o += apSum(open.filter((r) => r.vencimento === d));
+      pts.push({ d, e, o }); if (neg == null && e < o) neg = i;
+    }
+    const W = Math.max(280, $('#c-cum').clientWidth || 500), H = 250, m = { t: 18, r: 14, b: 26, l: 58 }, iw = W - m.l - m.r, ih = H - m.t - m.b;
+    const { max, step: tick } = niceScale(Math.max(...pts.map((p) => Math.max(p.e, p.o)), 1));
+    const x = (i) => m.l + (i / 30) * iw, y = (v) => m.t + ih - (v / max) * ih;
+    const s = [`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Fluxo acumulado de 30 dias">`];
+    yAxis(s, m, W, y, max, tick);
+    const path = (k) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[k]).toFixed(1)}`).join('');
+    // área entre as linhas onde falta dinheiro
+    pts.forEach((p, i) => { if (i && p.e < p.o) s.push(`<path class="gap" d="M${x(i - 1)},${y(pts[i - 1].e)}L${x(i)},${y(p.e)}L${x(i)},${y(p.o)}L${x(i - 1)},${y(pts[i - 1].o)}Z"/>`); });
+    s.push(`<path class="ln ent" d="${path('e')}"/><path class="ln sai" d="${path('o')}"/>`);
+    [0, 7, 14, 21, 30].forEach((i) => s.push(`<text class="ax" x="${x(i)}" y="${H - 8}" text-anchor="middle">${i ? fmtShort(pts[i].d) : 'hoje'}</text>`));
+    const L = pts[30];
+    s.push(`<text class="end-l" x="${x(30) - 4}" y="${y(L.e) + (L.e < L.o ? 18 : -8)}" text-anchor="end">${compact(L.e)}</text>`);
+    s.push(`<line class="xh" id="cum-x" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" visibility="hidden"/>`);
+    s.push(`<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}"/></svg>`);
+    const box = $('#c-cum'); box.innerHTML = s.join('');
+    const svg = box.firstChild, xh = $('#cum-x', svg);
+    svg.addEventListener('pointermove', (ev) => {
+      const r = svg.getBoundingClientRect(), px = ((ev.clientX - r.left) / r.width) * W, i = Math.max(0, Math.min(30, Math.round(((px - m.l) / iw) * 30))), p = pts[i];
+      xh.setAttribute('x1', x(i)); xh.setAttribute('x2', x(i)); xh.setAttribute('visibility', 'visible');
+      showTip(`<small>Até ${esc(F_LONG.format(s2d(p.d)))}</small><b>${p.e >= p.o ? '+' : '−'} ${brl0(Math.abs(p.e - p.o))}</b><small>Entradas previstas: ${brl0(p.e)}<br>Contas (com vencidos): ${brl0(p.o)}</small>`, ev);
+    });
+    svg.addEventListener('pointerleave', () => { hideTip(); xh.setAttribute('visibility', 'hidden'); });
+    legend($('#l-cum'), [['ent', 'Entradas previstas (acumulado)'], ['sai', 'Contas a pagar (acumulado)'], ...(neg != null ? [['gapw', 'Falta de caixa']] : [])]);
+    $('#h-cum').innerHTML = neg == null ? '<span class="ok">Entradas cobrem as contas nos 30 dias</span>' : `<span class="no">Caixa fica curto ${neg ? 'a partir de ' + fmtShort(pts[neg].d) : 'já hoje'}</span>`;
+  }
+  function drawNext() {
+    const t = todaySP(), open = AP.rows.filter(apOpen), venc = open.filter((r) => r.vencimento < t), rows = [];
+    if (venc.length) rows.push(`<div class="nx late"><span class="d">Vencidos<small>${plural(venc.length, 'título')} · desde ${fmtShort(venc[0].vencimento)}</small></span><b>${brl0(apSum(venc))}</b></div>`);
+    for (let i = 0; i <= 7; i++) {
+      const d = addDays(t, i), l = open.filter((r) => r.vencimento === d); if (!l.length) continue;
+      const top = [...l].sort((a, b) => b.valor_cents - a.valor_cents)[0];
+      rows.push(`<div class="nx${i === 0 ? ' now' : ''}"><span class="d">${i === 0 ? 'Hoje' : i === 1 ? 'Amanhã' : esc(cap(F_WD.format(s2d(d)).replace('.', '')))} · ${fmtShort(d)}<small>${plural(l.length, 'título')} · maior: ${esc((top.descricao || 'sem descrição').slice(0, 30))}</small></span><b>${brl0(apSum(l))}</b></div>`);
+    }
+    const tot = apSum(open.filter((r) => r.vencimento <= addDays(t, 7)));
+    $('#c-next').innerHTML = rows.length ? `<div class="nxl">${rows.join('')}</div><div class="nx-tot"><span>Total até ${fmtShort(addDays(t, 7))}</span><b>${brl0(tot)}</b></div><a class="btn btn-ghost btn-sm" href="#pagar">Ver todos os títulos</a>` : '<div class="empty ok-e">Nada vencendo nos próximos 7 dias.</div>';
+  }
+  function apInsights() {
+    const t = todaySP(), open = AP.rows.filter(apOpen), out = [];
+    const venc = open.filter((r) => r.vencimento < t);
+    if (venc.length) out.push(['down', `<b>${brl0(apSum(venc))}</b> em ${plural(venc.length, 'título')} vencido${venc.length > 1 ? 's' : ''} no CH, o mais antigo de ${fmtShort(venc[0].vencimento)}.`]);
+    const monday = (d) => addDays(d, -((wday(d) + 6) % 7)), cash = weeklyCashAvg();
+    if (cash) {
+      let worst = null;
+      for (let i = 0; i < 6; i++) { const a = addDays(monday(t), i * 7), v = apSum(open.filter((r) => r.vencimento >= a && r.vencimento <= addDays(a, 6))); if (v > cash && (!worst || v > worst[1])) worst = [a, v]; }
+      if (worst) out.push(['peak', `Semana de <b>${fmtShort(worst[0])}</b> tem ${brl0(worst[1])} a pagar, ${pct(worst[1] / cash - 1)} acima da entrada média de uma semana (${brl0(cash)}). Vale reforçar as vendas antes.`]);
+    }
+    const n = mvCalc(addMonths(monthStart(t), 1));
+    if (n.meta) out.push([n.hasCash && n.proj >= n.meta ? 'up' : 'down', `Para ${esc(monthName(n.a).split(' ')[0].toLowerCase())}, a venda mínima é <b>${brl0(n.meta)}</b> (${brl0(n.dias ? n.meta / n.dias : 0)} por dia útil)${n.hasCash ? `; o ritmo atual aponta ${brl0(n.proj)}` : ''}.`]);
+    return out;
   }
   $('#v-painel').addEventListener('click', (e) => { if (e.target.closest('[data-meta]')) openMeta(); });
 
@@ -541,7 +689,9 @@
         tip: `<small>${esc(monthName(k))}</small><b>${brl(v)}</b>${n ? `<small>${n} dias · média ${brl0(v / n)}/dia${prevV ? ` · ${signPct((v - prevV) / prevV)} vs. mês anterior` : ''}</small>` : ''}`,
       });
     }
-    barChart($('#c-month'), items, { label: 'Total por mês', height: 280 });
+    const fullM = items.filter((i) => i.key < monthStart(todaySP()) && i.value);
+    const avgM = fullM.length >= 2 ? fullM.reduce((a, i) => a + i.value, 0) / fullM.length : 0;
+    barChart($('#c-month'), items, { label: 'Total por mês', height: 280, avg: avgM, avgLabel: 'Média ' + brl0(avgM) });
   }
 
   // ---------- Calendário (mapa de calor) ----------
@@ -673,10 +823,11 @@
       }
     }
     if (prevTotal && total) { const x = (total - prevTotal) / prevTotal; out.push([x >= 0 ? 'up' : 'down', `O período ${x >= 0 ? 'cresceu' : 'caiu'} <b>${pct(Math.abs(x))}</b> em relação ao período anterior.`]); }
+    if (S.fin) out.unshift(...apInsights());
     $('#c-ins').innerHTML = out.length ? out.map(([k, h]) => `<li class="in-${k}">${h}</li>`).join('') : '<li class="empty">Lance mais dias para ver os destaques.</li>';
   }
 
-  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'painel' && S.all) renderPainel(); if (S.view === 'pagar' && AP.rows.length && !$('#ap-body').hidden) { drawApWeeks(); drawApMonths(); drawMv(); } }, 150); });
+  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'painel' && S.all) renderPainel().catch(() => {}); if (S.view === 'pagar' && AP.rows.length && !$('#ap-body').hidden) { drawApWeeks(); drawApMonths(); drawMv(); } }, 150); });
 
   // =====================================================================
   // LANÇAMENTOS
