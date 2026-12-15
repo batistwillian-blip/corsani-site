@@ -39,6 +39,12 @@ Depois, abra http://localhost:3000.
 
 A integração usa o módulo **Integrador BI** do CH. A tela **Contas a pagar** fica visível só para administradores.
 
+### Tela de contas a pagar
+
+- **Raio-x:** total em aberto (vencido, hoje, até 30 dias, depois), vencidas, próximos 7 e 30 dias, pagas no mês, pontualidade dos últimos 90 dias, atraso médio, prazo médio, ticket médio e maior título.
+- **Análise de vendas:** quanto é preciso vender no mês (padrão: o próximo). A meta mínima é o maior entre (a) as entradas para pagar tudo o que vence no mês, mais os vencidos e as despesas fora do CH, e (b) o ponto de equilíbrio, que é igual a despesas ÷ margem, sendo margem = markup ÷ (1 + markup). Com markup de 80%, a margem é de 44,4%. Compara com a previsão de entradas do caixa, mostra semana a semana e cenários de markup e pode gravar o valor como meta do mês no painel. Markup, planos de contas de mercadoria e despesas fora do CH ficam em **Ajustes da análise**, gravados no banco (`settings.ap_config`).
+- **Agenda e compromissos:** agenda semanal, calendário do mês (toque no dia para ver os títulos), compromissos por mês, fluxo de 30 dias, vencidas por atraso, plano de contas, maiores credores e lista com filtros.
+
 ### Modo ponte (recomendado)
 
 O CH fica na rede interna da loja. O script `public/ponte-ch.ps1` roda no servidor da loja: às 8:30, 12:00, 15:00 e 18:00, lê os títulos no CH (localhost) e **envia** para `POST /api/ch/push` por HTTPS. Nenhuma porta da loja fica aberta.

@@ -195,6 +195,12 @@ function readSettings() {
   return { metas };
 }
 
+const AP_DEFAULT = { markup: 80, mercadoria: null, extras_cents: 0, vencidas: true };
+function readApConfig() {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'ap_config'").get();
+  try { return { ...AP_DEFAULT, ...(row ? JSON.parse(row.value) : {}) }; } catch { return { ...AP_DEFAULT }; }
+}
+
 // ---------- validação ----------
 function validDate(s) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) return false;
@@ -362,7 +368,20 @@ async function api(req, res, url) {
     const from = url.searchParams.get('from') || '0000-01-01', to = url.searchParams.get('to') || '9999-12-31';
     const rows = db.prepare(`SELECT chave, documento, status, parcela, totparc, data_conta, vencimento, valor_cents, descricao, data_pagamento,
         plano_cod, plano_desc, ativo FROM payables WHERE vencimento BETWEEN ? AND ? ORDER BY vencimento, chave`).all(from, to);
-    return send(res, 200, { rows, sync: ch.status() });
+    return send(res, 200, { rows, sync: ch.status(), config: readApConfig() });
+  }
+  // análise de vendas: markup, planos de contas que são mercadoria, despesas fora do CH
+  if (p === '/api/pagar/config' && m === 'PUT') {
+    if (!admin) return fail(res, 403, 'Acesso restrito.');
+    const b = await readJson(req, 100000);
+    const markup = Number(b.markup), extras = Math.round(Number(b.extras_cents || 0));
+    if (!Number.isFinite(markup) || markup < 0 || markup > 1000) return fail(res, 400, 'Markup inválido.');
+    if (!Number.isFinite(extras) || extras < 0 || extras > 1e12) return fail(res, 400, 'Valor de despesas extras inválido.');
+    let merc = null;
+    if (Array.isArray(b.mercadoria)) merc = b.mercadoria.slice(0, 500).map((x) => String(x).slice(0, 200));
+    const cfg = { markup, mercadoria: merc, extras_cents: extras, vencidas: b.vencidas !== false };
+    db.prepare("INSERT INTO settings (key, value) VALUES ('ap_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(cfg));
+    return send(res, 200, { config: readApConfig() });
   }
   if (p === '/api/pagar/sync' && m === 'POST') {
     if (!admin) return fail(res, 403, 'Acesso restrito.');

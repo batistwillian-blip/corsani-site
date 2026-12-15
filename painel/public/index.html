@@ -185,22 +185,84 @@
         <p class="muted">O token do CH fica só no servidor da loja. O painel guarda apenas a chave da ponte, que só serve para enviar títulos.</p>
       </div>
       <div id="ap-body">
-        <div class="kpis kpis5" id="ap-kpis"></div>
+        <!-- raio-x -->
+        <div class="ap-top">
+          <div class="ap-hero" id="ap-hero"></div>
+          <div class="kpis ap-kpis" id="ap-kpis"></div>
+        </div>
+        <div class="ap-strip" id="ap-strip"></div>
+
+        <!-- meta de vendas -->
+        <section class="mv" id="mv">
+          <div class="mv-head">
+            <div><span class="band">Análise de vendas</span><h2 class="mv-t">Quanto precisamos vender em <span id="mv-month">—</span></h2>
+              <p class="muted" id="mv-sub">Com base nas contas a pagar do CH e no markup mínimo.</p></div>
+            <div class="monthnav"><button class="iconbtn" type="button" id="mv-prev" aria-label="Mês anterior">‹</button><button class="iconbtn" type="button" id="mv-next" aria-label="Próximo mês">›</button></div>
+          </div>
+          <div class="mv-grid">
+            <div class="mv-main" id="mv-main"></div>
+            <div class="card mv-calc" id="mv-calc"></div>
+          </div>
+          <div class="grid2 mv-row">
+            <article class="card">
+              <div class="card-h"><h2>Semana a semana</h2><span class="hint" id="mv-wk-h">A pagar × meta × entradas previstas</span></div>
+              <div class="legend" id="mv-l-wk"></div>
+              <div class="chart" id="mv-wk"></div>
+            </article>
+            <article class="card">
+              <div class="card-h"><h2>Cenários de markup</h2><span class="hint">Meta mínima para cada markup</span></div>
+              <div id="mv-scen"></div>
+            </article>
+            <article class="card span2">
+              <div class="card-h"><h2>Ajustes da análise</h2><span class="hint">Valem para todos os administradores</span></div>
+              <div class="mv-cfg">
+                <div class="fld"><label for="mv-markup">Markup mínimo <small>(% sobre o custo)</small></label><div class="money"><input id="mv-markup" inputmode="decimal" autocomplete="off"><span>%</span></div></div>
+                <div class="fld"><label for="mv-extras">Despesas fora do CH no mês <small>(folha, impostos, pró-labore…)</small></label><div class="money"><span>R$</span><input id="mv-extras" inputmode="decimal" autocomplete="off" placeholder="0,00"></div></div>
+                <label class="check mv-ck"><input type="checkbox" id="mv-venc"> Incluir na meta os títulos já vencidos em aberto (colocar em dia)</label>
+                <button class="btn btn-y" type="button" id="mv-save">Salvar ajustes</button>
+              </div>
+              <div class="mv-merc">
+                <p class="fld-t">O que é <b>mercadoria</b> (compra para revenda)? <span class="muted">Toque para marcar ou desmarcar. O resto conta como despesa.</span></p>
+                <div class="chips" id="mv-merc"></div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <div class="sec-h"><h2>Agenda e compromissos</h2><span class="hint">Títulos em aberto no CH</span></div>
         <div class="grid2">
           <article class="card span2">
             <div class="card-h"><h2>Agenda de pagamentos</h2><span class="hint">Títulos em aberto por semana de vencimento · próximas 8 semanas</span></div>
             <div class="legend" id="ap-l-weeks"></div>
             <div class="chart" id="ap-weeks"></div>
           </article>
+          <article class="card span2">
+            <div class="card-h"><h2>Calendário de vencimentos</h2>
+              <div class="monthnav"><button class="iconbtn" type="button" id="cal-prev" aria-label="Mês anterior">‹</button><h2 id="cal-m">—</h2><button class="iconbtn" type="button" id="cal-next" aria-label="Próximo mês">›</button></div></div>
+            <div id="ap-cal"></div>
+          </article>
+          <article class="card span2">
+            <div class="card-h"><h2>Compromissos por mês</h2><span class="hint">6 meses pagos e 6 meses à frente</span></div>
+            <div class="legend" id="ap-l-months"></div>
+            <div class="chart" id="ap-months"></div>
+          </article>
           <article class="card">
             <div class="card-h"><h2>Fluxo previsto · 30 dias</h2><span class="hint">Entradas estimadas × títulos a pagar</span></div>
             <div id="ap-flow"></div>
           </article>
           <article class="card">
+            <div class="card-h"><h2>Vencidas por atraso</h2><span class="hint">Títulos vencidos em aberto</span></div>
+            <div class="hbars" id="ap-aging"></div>
+          </article>
+          <article class="card">
             <div class="card-h"><h2>Em aberto por plano de contas</h2><span class="hint">Vencidos e próximos 30 dias</span></div>
             <div class="hbars" id="ap-plan"></div>
           </article>
-          <article class="card span2">
+          <article class="card">
+            <div class="card-h"><h2>Maiores credores</h2><span class="hint">Vencidos e próximos 60 dias</span></div>
+            <div class="hbars" id="ap-cred"></div>
+          </article>
+          <article class="card span2" id="ap-list-card">
             <div class="list-h">
               <div class="seg" id="ap-filter">
                 <button type="button" data-f="30" aria-pressed="true">Vencidas + 30 dias</button>

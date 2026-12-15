@@ -676,7 +676,7 @@
     $('#c-ins').innerHTML = out.length ? out.map(([k, h]) => `<li class="in-${k}">${h}</li>`).join('') : '<li class="empty">Lance mais dias para ver os destaques.</li>';
   }
 
-  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'painel' && S.all) renderPainel(); if (S.view === 'pagar' && AP.rows.length) { drawApWeeks(); } }, 150); });
+  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'painel' && S.all) renderPainel(); if (S.view === 'pagar' && AP.rows.length && !$('#ap-body').hidden) { drawApWeeks(); drawApMonths(); drawMv(); } }, 150); });
 
   // =====================================================================
   // LANÇAMENTOS
@@ -796,18 +796,34 @@
   // =====================================================================
   // CONTAS A PAGAR (integração CH)
   // =====================================================================
-  const AP = { rows: [], sync: null, filter: '30', q: '' };
+  // a CSP não deixa usar style="…" no HTML: larguras vêm de data-* e são aplicadas aqui
+  function applyDims(box) {
+    for (const el of $$('[data-w]', box)) el.style.width = el.dataset.w + '%';
+    for (const el of $$('[data-l]', box)) el.style.left = el.dataset.l + '%';
+    for (const el of $$('[data-flex]', box)) el.style.flex = el.dataset.flex;
+  }
+  const AP = { rows: [], sync: null, cfg: null, filter: '30', q: '', day: null, mvMonth: null, calMonth: null };
   const apOpen = (r) => !r.data_pagamento && r.ativo;
+  const apSum = (list) => list.reduce((a, r) => a + r.valor_cents, 0);
+  const plural = (n, s, p) => `${NUM.format(n)} ${n === 1 ? s : p || s + 's'}`;
+  const planoKey = (r) => r.plano_desc ? `${r.plano_cod ? r.plano_cod + ' ' : ''}${r.plano_desc}`.trim() : 'Sem plano de contas';
+  // sem marcação salva, adivinha pelo nome do plano de contas
+  const MERC_RX = /fornec|mercad|compra|estoque|revenda|\bcmv\b|materia/i;
+  const isMerc = (r) => { const k = planoKey(r); return AP.cfg?.mercadoria ? AP.cfg.mercadoria.includes(k) : MERC_RX.test(k); };
+
   async function renderPagar() {
     const t = todaySP();
-    const [data] = await Promise.all([api('GET', `/api/pagar?from=${addDays(t, -200)}&to=${addDays(t, 400)}`), loadAll()]);
-    AP.rows = data.rows.filter((r) => r.ativo); AP.sync = data.sync;
+    const [data] = await Promise.all([api('GET', `/api/pagar?from=${addDays(t, -400)}&to=${addDays(t, 400)}`), loadAll()]);
+    AP.rows = data.rows.filter((r) => r.ativo); AP.sync = data.sync; AP.cfg = data.config;
+    if (!AP.mvMonth) AP.mvMonth = addMonths(monthStart(t), 1);
+    if (!AP.calMonth) AP.calMonth = monthStart(t);
     renderSyncInfo();
     $('#ap-setup').hidden = AP.sync.configured; $('#ap-body').hidden = !AP.sync.configured && !AP.rows.length;
     $('#ap-sync-go').hidden = !AP.sync.configured;
     $('#ap-sync-go').textContent = AP.sync.mode === 'ponte' ? 'Recarregar' : 'Sincronizar agora';
     if ($('#ap-body').hidden) return;
-    drawApKpis(); drawApWeeks(); drawApFlow(); drawApPlan(); drawApList();
+    fillMvCfg();
+    drawApTop(); drawMv(); drawApWeeks(); drawApCal(); drawApMonths(); drawApFlow(); drawApAging(); drawApPlan(); drawApCred(); drawApList();
   }
   function renderSyncInfo() {
     const s = AP.sync, el = $('#ap-sync');
@@ -830,19 +846,176 @@
     finally { b.disabled = false; renderPagar().catch((x) => toast(x.message)); }
   });
 
-  function drawApKpis() {
+  // ---------- raio-x ----------
+  function drawApTop() {
     const t = todaySP(), ms = monthStart(t), open = AP.rows.filter(apOpen);
-    const tot = (list) => list.reduce((a, r) => a + r.valor_cents, 0);
     const venc = open.filter((r) => r.vencimento < t), hoje = open.filter((r) => r.vencimento === t);
     const d7 = open.filter((r) => r.vencimento > t && r.vencimento <= addDays(t, 7)), d30 = open.filter((r) => r.vencimento > t && r.vencimento <= addDays(t, 30));
+    const depois = open.filter((r) => r.vencimento > addDays(t, 30));
     const pagas = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= ms && r.data_pagamento <= t);
-    const k = (cls, lbl, list, sub) => `<div class="kpi ${cls}"><div class="lbl">${lbl}</div><div class="val">${brl0(tot(list))}</div><div class="sub">${list.length} título${list.length === 1 ? '' : 's'}${sub ? ' · ' + sub : ''}</div></div>`;
-    $('#ap-kpis').innerHTML = k(venc.length ? 'alert' : '', 'Vencidas em aberto', venc, venc.length ? `mais antiga: ${fmtShort(venc[0].vencimento)}` : 'nada atrasado')
-      + k(hoje.length ? 'hero' : '', 'Vencem hoje', hoje, '')
+    const T = apSum(open), parts = [['venc', 'Vencido', apSum(venc)], ['hoje', 'Hoje', apSum(hoje)], ['d30', 'Até 30 dias', apSum(d7) + apSum(d30)], ['dep', 'Depois de 30 dias', apSum(depois)]];
+    $('#ap-hero').innerHTML = `<div class="lbl">Total em aberto no CH</div><div class="big" title="${brl(T)}">${brl0(T)}</div>
+      <div class="sub">${plural(open.length, 'título')} · ${venc.length ? `<b class="neg">${brl0(apSum(venc))} vencidos</b>` : 'nada vencido'}</div>
+      <div class="stack" role="img" aria-label="Divisão do total em aberto">${parts.filter((p) => p[2] > 0).map(([c, , v]) => `<i class="sk ${c}" data-flex="${v}"></i>`).join('')}</div>
+      <div class="stack-l">${parts.map(([c, n, v]) => `<span><i class="sw ${c}"></i>${n} <b>${compact(v)}</b></span>`).join('')}</div>`;
+    applyDims($('#ap-hero'));
+    const k = (cls, lbl, list, sub) => `<div class="kpi ${cls}"><div class="lbl">${lbl}</div><div class="val">${brl0(apSum(list))}</div><div class="sub">${plural(list.length, 'título')}${sub ? ' · ' + sub : ''}</div></div>`;
+    $('#ap-kpis').innerHTML = k(venc.length ? 'alert' : '', 'Vencidas', venc, venc.length ? `desde ${fmtShort(venc[0].vencimento)}` : 'em dia')
+      + k(hoje.length ? 'today-k' : '', 'Vencem hoje', hoje, '')
       + k('', 'Próximos 7 dias', d7, '') + k('', 'Próximos 30 dias', d30, '')
       + k('', `Pagas em ${F_MONTH.format(s2d(ms)).split(' ')[0]}`, pagas, '');
+
+    // pontualidade: títulos pagos nos últimos 90 dias
+    const pg = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= addDays(t, -90) && r.data_pagamento <= t);
+    const late = pg.filter((r) => r.data_pagamento > r.vencimento);
+    const vpg = apSum(pg), vlate = apSum(late);
+    const avgDelay = late.length ? late.reduce((a, r) => a + daysBetween(r.vencimento, r.data_pagamento) * r.valor_cents, 0) / vlate : 0;
+    const prazo = open.filter((r) => r.vencimento >= t), vprazo = apSum(prazo);
+    const prazoMed = vprazo ? prazo.reduce((a, r) => a + daysBetween(t, r.vencimento) * r.valor_cents, 0) / vprazo : 0;
+    const maior = open.reduce((m, r) => (!m || r.valor_cents > m.valor_cents ? r : m), null);
+    const st = (lbl, val, sub, cls = '') => `<div class="st-i ${cls}"><span class="l">${lbl}</span><b>${val}</b><small>${sub}</small></div>`;
+    $('#ap-strip').innerHTML = [
+      st('Pagos em dia · 90 dias', pg.length ? pct(1 - vlate / vpg) : '—', pg.length ? `${plural(pg.length - late.length, 'título')} de ${NUM.format(pg.length)}` : 'sem pagamentos', pg.length && vlate / vpg > 0.2 ? 'bad' : 'good'),
+      st('Atraso médio', late.length ? `${Math.round(avgDelay)} dia${Math.round(avgDelay) === 1 ? '' : 's'}` : '0 dia', late.length ? `${brl0(vlate)} pagos após o vencimento` : 'nenhum pagamento atrasado'),
+      st('Prazo médio a vencer', `${Math.round(prazoMed)} dias`, 'ponderado pelo valor'),
+      st('Ticket médio', open.length ? brl0(T / open.length) : '—', 'por título em aberto'),
+      st('Maior título', maior ? brl0(maior.valor_cents) : '—', maior ? `${esc((maior.descricao || 'Sem descrição').slice(0, 34))} · ${fmtShort(maior.vencimento)}` : '—'),
+    ].join('');
   }
 
+  // ---------- meta de vendas (análise) ----------
+  function mvCalc(month, markupPct) {
+    const t = todaySP(), a = month, b = monthEnd(month), cfg = AP.cfg;
+    const mk = (markupPct ?? cfg.markup) / 100, margem = mk / (1 + mk);
+    const inMonth = AP.rows.filter((r) => apOpen(r) && r.vencimento >= a && r.vencimento <= b && r.vencimento >= t);
+    const venc = cfg.vencidas && a <= addMonths(monthStart(t), 1) ? AP.rows.filter((r) => apOpen(r) && r.vencimento < t) : [];
+    const M = apSum(inMonth.filter(isMerc)), Dch = apSum(inMonth.filter((r) => !isMerc(r))), X = cfg.extras_cents || 0, V = apSum(venc);
+    const D = Dch + X, P = M + D;
+    const caixa = P + V;                                 // entradas para pagar tudo
+    const equil = margem > 0 ? D / margem : Infinity;    // margem bruta cobre as despesas
+    const meta = Math.max(caixa, equil);
+    // dias úteis e projeção pelas entradas de caixa
+    const map = byDay(S.all || []), exp = weekdayExpect(map, t);
+    // só os dias que ainda vêm (no mês atual, de hoje — ou amanhã, se hoje já tem caixa — até o fim do mês)
+    const d0 = a > t ? a : map.get(t) ? addDays(t, 1) : t;
+    let dias = 0, proj = 0;
+    for (let d = d0; d <= b; d = addDays(d, 1)) if (isWorkday(d)) { dias++; proj += exp(wday(d)); }
+    return { a, b, mk, margem, M, Dch, X, D, P, V, caixa, equil, meta, dias, proj, hasCash: map.size > 0, inMonth, venc,
+      cmv: meta / (1 + mk), lucro: meta * margem - D, potencial: M * (1 + mk) };
+  }
+  function drawMv() {
+    const t = todaySP(), c = mvCalc(AP.mvMonth), cur = AP.mvMonth === monthStart(t);
+    $('#mv-month').textContent = monthName(c.a);
+    $('#mv-sub').textContent = `Markup mínimo de ${NUM.format(AP.cfg.markup)}% (margem bruta de ${pct(c.margem)}) sobre ${plural(c.inMonth.length, 'título')} a pagar no mês${c.X ? ' + despesas fora do CH' : ''}.`;
+    const diaria = c.dias ? c.meta / c.dias : 0, gap = c.proj - c.meta, cobre = c.meta ? c.proj / c.meta : 0;
+    const which = c.equil >= c.caixa ? 'equil' : 'caixa';
+    const stateCls = !c.hasCash ? '' : gap >= 0 ? 'ok' : 'no';
+    $('#mv-main').innerHTML = `<div class="lbl">Entrada mínima no mês</div><div class="big">${brl0(c.meta)}</div>
+      <div class="sub">${brl0(diaria)} por dia útil · ${c.dias} dias úteis${cur ? ' restantes' : ''} (seg. a sáb.)</div>
+      <div class="mv-why">${which === 'caixa' ? 'Define a meta: <b>pagar todas as contas do mês</b>' : 'Define a meta: <b>a margem cobrir as despesas</b> (ponto de equilíbrio)'}</div>
+      ${c.hasCash ? `<div class="goal">
+        <div class="goal-top"><span>Previsão de entradas${cur ? ' até o fim do mês' : ''}</span><b>${brl0(c.proj)}</b></div>
+        <div class="bar"><div class="bar-f ${gap < 0 ? 'short' : ''}" data-w="${Math.min(100, cobre * 100)}"></div>${cobre > 1 ? `<div class="bar-m" data-l="${100 / cobre}"></div>` : ''}</div>
+        <div class="goal-foot">${gap >= 0 ? `Sobra prevista <b>${brl0(gap)}</b> acima da meta` : `Faltam <b>${brl0(-gap)}</b> · precisa vender <b>${brl0(c.dias ? -gap / c.dias : 0)}</b> a mais por dia`}</div>
+        <span class="tag-st ${stateCls}">${gap >= 0 ? `Previsão cobre ${pct(cobre)} da meta` : `Previsão cobre só ${pct(cobre)} da meta`}</span>
+      </div>` : '<p class="note">Lance as entradas de caixa para comparar a meta com a previsão de vendas.</p>'}
+      <button class="btn btn-y btn-sm" type="button" id="mv-setmeta">Usar como meta de ${esc(monShort(c.a))} no painel</button>`;
+    const row = (lbl, v, cls = '', sub = '') => `<div class="cr ${cls}"><span>${lbl}${sub ? `<small>${sub}</small>` : ''}</span><b>${v}</b></div>`;
+    $('#mv-calc').innerHTML = `<h2>Como chegamos nesse número</h2>
+      ${row('Mercadoria a pagar no mês', brl0(c.M), 'sub', 'compras para revenda (planos marcados abaixo)')}
+      ${row('Despesas a pagar no mês', brl0(c.Dch), 'sub', 'demais planos de contas no CH')}
+      ${c.X ? row('Despesas fora do CH', brl0(c.X), 'sub', 'informadas nos ajustes') : ''}
+      ${c.V ? row('Vencidos em aberto (colocar em dia)', brl0(c.V), 'sub warn', `${plural(c.venc.length, 'título')}`) : ''}
+      ${row('= Entradas para pagar tudo', brl0(c.caixa), `tot ${which === 'caixa' ? 'pick' : ''}`, 'meta de caixa')}
+      ${row(`Despesas ÷ margem de ${pct(c.margem)}`, brl0(c.equil), `tot ${which === 'equil' ? 'pick' : ''}`, 'ponto de equilíbrio: venda em que o lucro bruto paga as despesas')}
+      <div class="cr res"><span>Meta mínima <small>o maior dos dois</small></span><b>${brl0(c.meta)}</b></div>
+      <div class="mv-facts">
+        <div><span>Custo da mercadoria vendida</span><b>${brl0(c.cmv)}</b></div>
+        <div><span>Lucro bruto na meta</span><b>${brl0(c.meta * c.margem)}</b></div>
+        <div><span>Sobra após despesas</span><b class="${c.lucro < 0 ? 'neg' : ''}">${brl0(c.lucro)}</b></div>
+        <div><span>Venda das compras do mês com markup</span><b>${brl0(c.potencial)}</b></div>
+      </div>
+      <p class="muted">Markup de ${NUM.format(AP.cfg.markup)}%: quem compra por R$ 100 vende por R$ ${NUM.format(100 + AP.cfg.markup)}; de cada R$ 100 vendidos, ${pct(c.margem).replace('%', '')} são margem. Só entram títulos já lançados no CH. Contas que ainda não chegaram aumentam a meta.</p>`;
+    applyDims($('#mv-main'));
+    $('#mv-setmeta').addEventListener('click', async () => {
+      try {
+        const r = await api('PUT', '/api/settings', { month: c.a.slice(0, 7), meta_cents: Math.round(c.meta), default: false });
+        S.settings = r.settings; toast(`Meta de ${monthName(c.a)} salva: ${brl0(c.meta)}.`);
+      } catch (x) { toast(x.message); }
+    });
+    drawMvWeeks(c); drawMvScen();
+  }
+  function drawMvWeeks(c) {
+    const t = todaySP(), map = byDay(S.all || []), exp = weekdayExpect(map, t), diaria = c.dias ? c.meta / c.dias : 0;
+    const items = [], line = [];
+    const monday = (d) => addDays(d, -((wday(d) + 6) % 7));
+    for (let w = monday(c.a); w <= c.b; w = addDays(w, 7)) {
+      const a = w < c.a ? c.a : w, b = addDays(w, 6) > c.b ? c.b : addDays(w, 6);
+      let du = 0, prev = 0;
+      for (let d = a; d <= b; d = addDays(d, 1)) if (isWorkday(d) && d >= t) { du++; prev += exp(wday(d)); }
+      const list = c.inMonth.filter((r) => r.vencimento >= a && r.vencimento <= b), pay = apSum(list), meta = diaria * du;
+      if (b < t) continue;
+      items.push({ key: a, value: pay, label: `${fmtShort(a)}–${fmtShort(b).slice(0, 2)}`, forceLabel: true, cls: c.hasCash && pay > prev ? 'warn' : 'nv', valueLabel: pay ? compact(pay) : '',
+        tip: `<small>${fmtShort(a)} a ${fmtShort(b)} · ${du} dias úteis</small><b>${brl(pay)} a pagar</b><small>${plural(list.length, 'título')}<br>Meta da semana: ${brl0(meta)}${c.hasCash ? `<br>Entradas previstas: ${brl0(prev)}` : ''}</small>` });
+      line.push(c.hasCash ? prev : null);
+    }
+    $('#mv-wk-h').textContent = c.hasCash ? 'Barras: a pagar · linha: entradas previstas' : 'A pagar por semana';
+    legend($('#mv-l-wk'), [['nv', 'A pagar na semana'], ...(c.hasCash ? [['warn', 'Acima das entradas previstas'], ['ma', 'Entradas previstas']] : [])]);
+    barChart($('#mv-wk'), items, { line: c.hasCash ? line : null, label: 'A pagar por semana', height: 240 });
+  }
+  function drawMvScen() {
+    const base = AP.cfg.markup, set = [...new Set([40, 60, base, 100, 120].map(Number))].sort((x, y) => x - y);
+    const rows = set.map((m) => ({ m, c: mvCalc(AP.mvMonth, m) }));
+    const fin = (v) => (Number.isFinite(v) ? v : 0);
+    const max = Math.max(...rows.map((r) => Math.max(fin(r.c.meta), fin(r.c.equil))), 1);
+    const caixa = rows[0].c.caixa;
+    $('#mv-scen').innerHTML = `<div class="scen">${rows.map(({ m, c }) => `<div class="sc ${m === base ? 'cur' : ''}">
+      <span class="m">${NUM.format(m)}%<small>margem ${pct(c.margem)}</small></span>
+      <span class="t"><span class="f" data-w="${(fin(c.equil) / max) * 100}"></span>${caixa ? `<span class="cx" data-l="${(caixa / max) * 100}"></span>` : ''}</span>
+      <span class="v">${brl0(fin(c.equil))}<small>${c.equil >= c.caixa ? '<b class="dm">define a meta</b>' : `meta fica no caixa`}</small></span></div>`).join('')}</div>
+      <div class="legend sc-l"><span class="lg"><i class="sw nv"></i>Ponto de equilíbrio (despesas ÷ margem)</span><span class="lg"><i class="sw cxs"></i>Caixa para pagar tudo: ${brl0(caixa)}</span></div>
+      <p class="muted">Quanto menor o markup, maior a venda para a margem pagar as despesas. Enquanto o equilíbrio ficar abaixo da linha de caixa, a meta é o caixa para pagar todas as contas.</p>`;
+    applyDims($('#mv-scen'));
+  }
+  function fillMvCfg() {
+    const c = AP.cfg;
+    $('#mv-markup').value = NUM.format(c.markup);
+    $('#mv-extras').value = c.extras_cents ? (c.extras_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '';
+    $('#mv-venc').checked = c.vencidas !== false;
+    drawMercChips();
+  }
+  function drawMercChips() {
+    const t = todaySP(), m = new Map();
+    for (const r of AP.rows.filter((r) => r.vencimento >= addDays(t, -120))) { const k = planoKey(r); m.set(k, (m.get(k) || 0) + r.valor_cents); }
+    const list = [...m].sort((a, b) => b[1] - a[1]);
+    const box = $('#mv-merc');
+    if (!list.length) { box.innerHTML = '<span class="muted">Nenhum plano de contas nos títulos.</span>'; return; }
+    box.innerHTML = list.map(([k, v]) => `<button type="button" class="chip" data-k="${esc(k)}" aria-pressed="${AP.cfg.mercadoria ? AP.cfg.mercadoria.includes(k) : MERC_RX.test(k)}">${esc(k)} <small>${compact(v)}</small></button>`).join('');
+  }
+  async function saveMvCfg(extra = {}) {
+    const mk = Number(String($('#mv-markup').value).replace(/\./g, '').replace(',', '.'));
+    if (!Number.isFinite(mk) || mk < 0 || mk > 1000) { toast('Markup inválido. Exemplo: 80'); return false; }
+    const raw = $('#mv-extras').value.trim(), ex = raw ? parseMoney(raw) : 0;
+    if (!Number.isFinite(ex) || ex < 0) { toast('Valor de despesas inválido. Exemplo: 25.000,00'); return false; }
+    const mercadoria = extra.mercadoria !== undefined ? extra.mercadoria : AP.cfg.mercadoria;
+    const r = await api('PUT', '/api/pagar/config', { markup: mk, extras_cents: ex, vencidas: $('#mv-venc').checked, mercadoria });
+    AP.cfg = r.config; return true;
+  }
+  $('#mv-save').addEventListener('click', async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { if (await saveMvCfg()) { toast('Ajustes salvos.'); drawMv(); } } catch (x) { toast(x.message); } finally { b.disabled = false; }
+  });
+  $('#mv-merc').addEventListener('click', async (e) => {
+    const chip = e.target.closest('.chip'); if (!chip) return;
+    chip.setAttribute('aria-pressed', String(chip.getAttribute('aria-pressed') !== 'true'));
+    const mercadoria = $$('#mv-merc .chip[aria-pressed=true]').map((c) => c.dataset.k);
+    try { await saveMvCfg({ mercadoria }); drawMv(); } catch (x) { toast(x.message); }
+  });
+  const mvGo = (n) => { const t = monthStart(todaySP()), next = addMonths(AP.mvMonth, n); if (next < t || next > addMonths(t, 6)) return; AP.mvMonth = next; drawMv(); };
+  $('#mv-prev').addEventListener('click', () => mvGo(-1));
+  $('#mv-next').addEventListener('click', () => mvGo(1));
+
+  // ---------- agenda semanal ----------
   // entrada média por semana: últimas 8 semanas completas de caixa
   function weeklyCashAvg() {
     const t = todaySP(), from = addDays(t, -56), days = byDay(inRange(S.all || [], from, addDays(t, -1)));
@@ -856,21 +1029,75 @@
     for (let i = 0; i < 8; i++) {
       const a = addDays(w0, i * 7), b = addDays(a, 6);
       const list = open.filter((r) => (i === 0 ? r.vencimento <= b : r.vencimento >= a && r.vencimento <= b));
-      const v = list.reduce((x, r) => x + r.valor_cents, 0);
-      const late = i === 0 ? list.filter((r) => r.vencimento < t).reduce((x, r) => x + r.valor_cents, 0) : 0;
+      const v = apSum(list);
+      const late = i === 0 ? apSum(list.filter((r) => r.vencimento < t)) : 0;
       items.push({ key: a, value: v, label: i === 0 ? 'Esta semana' : fmtShort(a), forceLabel: true, cls: cash && v > cash ? 'warn' : '',
         valueLabel: v ? compact(v) : '',
-        tip: `<small>${i === 0 ? 'Esta semana (inclui vencidos)' : `Semana de ${fmtShort(a)} a ${fmtShort(b)}`}</small><b>${brl(v)}</b><small>${list.length} título(s)${late ? ` · ${brl0(late)} já vencidos` : ''}${cash ? ` · entrada média da semana: ${brl0(cash)}` : ''}</small>` });
+        tip: `<small>${i === 0 ? 'Esta semana (inclui vencidos)' : `Semana de ${fmtShort(a)} a ${fmtShort(b)}`}</small><b>${brl(v)}</b><small>${plural(list.length, 'título')}${late ? ` · ${brl0(late)} já vencidos` : ''}${cash ? ` · entrada média da semana: ${brl0(cash)}` : ''}</small>` });
     }
     legend($('#ap-l-weeks'), [['nv', 'A pagar na semana'], ['warn', 'Semana acima da entrada média de caixa'], ...(cash ? [['avg', `Entrada média por semana (${brl0(cash)})`]] : [])]);
     barChart($('#ap-weeks'), items, { avg: cash, avgLabel: 'Entrada média ' + brl0(cash), label: 'Agenda de pagamentos', height: 260 });
   }
+
+  // ---------- calendário do mês ----------
+  function drawApCal() {
+    const t = todaySP(), a = AP.calMonth, b = monthEnd(a), open = AP.rows.filter(apOpen);
+    $('#cal-m').textContent = monthName(a);
+    const by = new Map();
+    for (const r of AP.rows.filter((r) => r.vencimento >= a && r.vencimento <= b)) {
+      const o = by.get(r.vencimento) || { open: 0, paid: 0, n: 0 };
+      if (apOpen(r)) { o.open += r.valor_cents; o.n++; } else o.paid += r.valor_cents;
+      by.set(r.vencimento, o);
+    }
+    const vals = [...by.values()].map((o) => o.open).filter((v) => v > 0).sort((x, y) => x - y);
+    const q = [0.25, 0.5, 0.75, 0.9].map((p) => vals[Math.min(vals.length - 1, Math.floor(p * vals.length))] || 0);
+    const lvl = (v) => (!v ? '' : v <= q[0] ? 'c1' : v <= q[1] ? 'c2' : v <= q[2] ? 'c3' : v <= q[3] ? 'c4' : 'c5');
+    const lead = (wday(a) + 6) % 7, cells = [];
+    for (let i = 0; i < lead; i++) cells.push('<div class="cd out"></div>');
+    for (let d = a; d <= b; d = addDays(d, 1)) {
+      const o = by.get(d), late = o && o.open && d < t;
+      cells.push(`<button type="button" class="cd ${o ? lvl(o.open) : ''}${d === t ? ' now' : ''}${late ? ' late' : ''}${AP.day === d ? ' sel' : ''}${wday(d) === 0 ? ' sun' : ''}" data-d="${d}" ${o ? '' : 'disabled'}>
+        <span class="n">${+d.slice(8)}</span>${o && o.open ? `<b>${compact(o.open)}</b><small>${plural(o.n, 'título')}</small>` : o && o.paid ? '<small class="pd">pago</small>' : ''}</button>`);
+    }
+    const tot = apSum(open.filter((r) => r.vencimento >= a && r.vencimento <= b));
+    const peak = [...by].filter(([, o]) => o.open).sort((x, y) => y[1].open - x[1].open)[0];
+    $('#ap-cal').innerHTML = `<div class="cal-sum"><span>Em aberto no mês: <b>${brl0(tot)}</b></span>${peak ? `<span>Dia mais pesado: <b>${fmtShort(peak[0])} · ${brl0(peak[1].open)}</b></span>` : ''}<span class="muted">Toque num dia para ver os títulos</span></div>
+      <div class="cal">${['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'].map((w) => `<div class="cw">${w}</div>`).join('')}${cells.join('')}</div>`;
+  }
+  $('#ap-cal').addEventListener('click', (e) => {
+    const c = e.target.closest('.cd[data-d]'); if (!c || c.disabled) return;
+    AP.day = AP.day === c.dataset.d ? null : c.dataset.d;
+    drawApCal(); drawApList();
+    if (AP.day) $('#ap-list-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  const calGo = (n) => { AP.calMonth = addMonths(AP.calMonth, n); drawApCal(); };
+  $('#cal-prev').addEventListener('click', () => calGo(-1));
+  $('#cal-next').addEventListener('click', () => calGo(1));
+
+  // ---------- compromissos por mês ----------
+  function drawApMonths() {
+    const t = todaySP(), m0 = monthStart(t), items = [];
+    for (let i = -6; i <= 5; i++) {
+      const a = addMonths(m0, i), b = monthEnd(a);
+      const list = AP.rows.filter((r) => r.vencimento >= a && r.vencimento <= b);
+      const paid = apSum(list.filter((r) => r.data_pagamento)), open = apSum(list.filter(apOpen));
+      const v = i < 0 ? paid + open : open + (i === 0 ? paid : 0);
+      const m = apSum(list.filter(isMerc));
+      items.push({ key: a, value: v, label: monShort(a) + (a.slice(5, 7) === '01' || i === -6 ? '/' + a.slice(2, 4) : ''), forceLabel: true,
+        cls: i < 0 ? 'lt' : i === 0 ? 'hi' : 'nv', valueLabel: v ? compact(v) : '',
+        tip: `<small>${monthName(a)}</small><b>${brl(v)}</b><small>${paid ? `Pago: ${brl0(paid)}<br>` : ''}${open ? `Em aberto: ${brl0(open)}<br>` : ''}Mercadoria: ${brl0(m)} · Despesas: ${brl0(apSum(list) - m)}</small>` });
+    }
+    legend($('#ap-l-months'), [['lt', 'Meses anteriores (vencimento)'], ['hi', 'Mês atual'], ['nv', 'A vencer']]);
+    barChart($('#ap-months'), items, { label: 'Compromissos por mês', height: 240 });
+  }
+
+  // ---------- fluxo 30 dias ----------
   function drawApFlow() {
     const t = todaySP(), end = addDays(t, 30), map = byDay(S.all || []), exp = weekdayExpect(map, t);
     let entradas = 0, dias = 0;
     for (let d = map.get(t) ? addDays(t, 1) : t; d <= end; d = addDays(d, 1)) if (isWorkday(d)) { entradas += exp(wday(d)); dias++; }
-    const open = AP.rows.filter(apOpen), venc = open.filter((r) => r.vencimento < t).reduce((a, r) => a + r.valor_cents, 0);
-    const prox = open.filter((r) => r.vencimento >= t && r.vencimento <= end).reduce((a, r) => a + r.valor_cents, 0);
+    const open = AP.rows.filter(apOpen), venc = apSum(open.filter((r) => r.vencimento < t));
+    const prox = apSum(open.filter((r) => r.vencimento >= t && r.vencimento <= end));
     const saldo = entradas - venc - prox;
     $('#ap-flow').innerHTML = `<div class="flow">
       <div class="flow-r in"><span>Entradas estimadas (${dias} dias úteis)</span><b>+ ${brl0(entradas)}</b></div>
@@ -878,6 +1105,19 @@
       <div class="flow-r out"><span>A vencer até ${fmtShort(end)}</span><b>− ${brl0(prox)}</b></div>
       <div class="flow-r res ${saldo < 0 ? 'neg' : 'pos'}"><span><b class="sm">Sobra prevista</b></span><b>${saldo < 0 ? '− ' : ''}${brl0(Math.abs(saldo))}</b></div>
       <p class="muted">Entradas estimadas pela média de cada dia da semana nos últimos 90 dias. Não considera saldo em banco nem outras saídas fora do CH.</p></div>`;
+  }
+
+  // ---------- vencidas por faixa de atraso ----------
+  function drawApAging() {
+    const t = todaySP(), venc = AP.rows.filter((r) => apOpen(r) && r.vencimento < t);
+    const box = $('#ap-aging');
+    if (!venc.length) { box.innerHTML = '<div class="empty ok-e">Nenhum título vencido. Tudo em dia.</div>'; return; }
+    const F = [[1, 7, '1 a 7 dias'], [8, 15, '8 a 15 dias'], [16, 30, '16 a 30 dias'], [31, 60, '31 a 60 dias'], [61, 1e9, 'Mais de 60']];
+    const total = apSum(venc);
+    const list = F.map(([x, y, n]) => { const l = venc.filter((r) => { const d = daysBetween(r.vencimento, t); return d >= x && d <= y; }); return { n, v: apSum(l), c: l.length }; });
+    list.forEach((x) => { x.tip = `<small>Vencidos há ${x.n}</small><b>${brl(x.v)}</b><small>${plural(x.c, 'título')} · ${total ? pct(x.v / total) : '—'} do vencido</small>`; });
+    hbars(box, list, (x) => `${brl0(x.v)}<small>${plural(x.c, 'título')}</small>`);
+    $$('.hb', box).forEach((el, i) => el.classList.toggle('aged', i >= 3));
   }
   function drawApPlan() {
     const t = todaySP(), end = addDays(t, 30), m = new Map();
@@ -887,6 +1127,18 @@
     list.forEach((x, i) => { x.top = i === 0 && list.length > 1; x.tip = `<small>${esc(x.n)}</small><b>${brl(x.v)}</b><small>${pct(x.v / total)} do total</small>`; });
     hbars($('#ap-plan'), list, (x) => `${brl0(x.v)}<small>${pct(x.v / total)}</small>`);
   }
+  // credor: a descrição do título no CH sem número de nota/parcela
+  const credor = (r) => (r.descricao || 'Sem descrição').replace(/\b(nf|nfe|nf-e|dup|parc|parcela|doc)\.?\s*[:nº°#-]*\s*[\w/.-]*\d[\w/.-]*/gi, '').replace(/\s*[-–/|]\s*$/, '').replace(/\s{2,}/g, ' ').trim() || 'Sem descrição';
+  function drawApCred() {
+    const t = todaySP(), end = addDays(t, 60), m = new Map();
+    for (const r of AP.rows.filter(apOpen).filter((r) => r.vencimento <= end)) { const k = credor(r); const o = m.get(k) || { v: 0, c: 0 }; o.v += r.valor_cents; o.c++; m.set(k, o); }
+    const total = [...m.values()].reduce((a, b) => a + b.v, 0);
+    const list = [...m].map(([n, o]) => ({ n, v: o.v, c: o.c })).sort((a, b) => b.v - a.v).slice(0, 8);
+    list.forEach((x, i) => { x.top = i === 0 && list.length > 1; x.tip = `<small>${esc(x.n)}</small><b>${brl(x.v)}</b><small>${plural(x.c, 'título')} · ${pct(x.v / total)} do total</small>`; });
+    hbars($('#ap-cred'), list, (x) => `${brl0(x.v)}<small>${pct(x.v / total)}</small>`);
+  }
+
+  // ---------- lista ----------
   function apStatus(r, t) {
     if (r.data_pagamento) return `<span class="st paga">Paga ${fmtShort(r.data_pagamento)}</span>`;
     if (r.vencimento < t) { const n = daysBetween(r.vencimento, t); return `<span class="st venc">Vencida há ${n} dia${n > 1 ? 's' : ''}</span>`; }
@@ -896,21 +1148,27 @@
   function drawApList() {
     const t = todaySP(), q = norm(AP.q);
     let list = AP.rows;
-    if (AP.filter === 'aberto') list = list.filter(apOpen);
-    if (AP.filter === 'vencidas') list = list.filter((r) => apOpen(r) && r.vencimento < t);
-    if (AP.filter === '30') list = list.filter((r) => apOpen(r) && r.vencimento <= addDays(t, 30));
-    if (AP.filter === 'pagas') list = list.filter((r) => r.data_pagamento).sort((a, b) => (a.data_pagamento < b.data_pagamento ? 1 : -1));
+    if (AP.day) list = list.filter((r) => r.vencimento === AP.day);
+    else {
+      if (AP.filter === 'aberto') list = list.filter(apOpen);
+      if (AP.filter === 'vencidas') list = list.filter((r) => apOpen(r) && r.vencimento < t);
+      if (AP.filter === '30') list = list.filter((r) => apOpen(r) && r.vencimento <= addDays(t, 30));
+      if (AP.filter === 'pagas') list = list.filter((r) => r.data_pagamento).sort((a, b) => (a.data_pagamento < b.data_pagamento ? 1 : -1));
+    }
     if (q) list = list.filter((r) => norm(`${r.descricao} ${r.documento} ${r.plano_desc} ${r.plano_cod}`).includes(q));
-    const tot = list.reduce((a, r) => a + r.valor_cents, 0);
-    $('#ap-tot').innerHTML = list.length ? `<b>${brl(tot)}</b> · ${list.length} título${list.length > 1 ? 's' : ''}` : '';
+    const tot = apSum(list);
+    $('#ap-tot').innerHTML = (AP.day ? `<span class="daytag">${esc(cap(F_LONG.format(s2d(AP.day))))} <button type="button" class="linkbtn" id="ap-day-x">limpar</button></span> ` : '')
+      + (list.length ? `<b>${brl(tot)}</b> · ${plural(list.length, 'título')}` : '');
+    $('#ap-day-x')?.addEventListener('click', () => { AP.day = null; drawApCal(); drawApList(); });
     if (!list.length) { $('#ap-list').innerHTML = '<div class="empty">Nenhum título neste filtro.</div>'; return; }
-    const key = (r) => (AP.filter === 'pagas' ? r.data_pagamento : r.vencimento);
+    const pagas = !AP.day && AP.filter === 'pagas';
+    const key = (r) => (pagas ? r.data_pagamento : r.vencimento);
     const groups = new Map(); for (const r of list.slice(0, 400)) { const k = key(r); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
-    $('#ap-list').innerHTML = [...groups].map(([d, g]) => `<div class="day"><div class="day-h"><span class="d">${AP.filter === 'pagas' ? 'Pago em ' : 'Vence '}${esc(F_LONG.format(s2d(d)))}</span><span class="s">${brl(g.reduce((a, r) => a + r.valor_cents, 0))}</span></div>
-      ${g.map((r) => `<div class="ap-it"><span><span class="d">${esc(r.descricao || 'Sem descrição')}</span><small>Doc. ${esc(r.documento || '—')}${r.totparc > 1 ? ` · parcela ${r.parcela}/${r.totparc}` : ''}${r.plano_desc ? ` · ${esc(r.plano_cod)} ${esc(r.plano_desc)}` : ''}</small></span>${apStatus(r, t)}<span class="a">${brl(r.valor_cents)}</span></div>`).join('')}</div>`).join('')
+    $('#ap-list').innerHTML = [...groups].map(([d, g]) => `<div class="day"><div class="day-h"><span class="d">${pagas ? 'Pago em ' : 'Vence '}${esc(F_LONG.format(s2d(d)))}</span><span class="s">${brl(apSum(g))}</span></div>
+      ${g.map((r) => `<div class="ap-it"><span><span class="d">${esc(r.descricao || 'Sem descrição')}${isMerc(r) ? '<span class="tag">mercadoria</span>' : ''}</span><small>Doc. ${esc(r.documento || '—')}${r.totparc > 1 ? ` · parcela ${r.parcela}/${r.totparc}` : ''}${r.plano_desc ? ` · ${esc(r.plano_cod)} ${esc(r.plano_desc)}` : ''}</small></span>${apStatus(r, t)}<span class="a">${brl(r.valor_cents)}</span></div>`).join('')}</div>`).join('')
       + (list.length > 400 ? '<p class="muted">Mostrando os 400 primeiros. Use a busca para filtrar.</p>' : '');
   }
-  $('#ap-filter').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; AP.filter = b.dataset.f; for (const x of $$('#ap-filter button')) x.setAttribute('aria-pressed', String(x === b)); drawApList(); });
+  $('#ap-filter').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; AP.filter = b.dataset.f; AP.day = null; for (const x of $$('#ap-filter button')) x.setAttribute('aria-pressed', String(x === b)); drawApCal(); drawApList(); });
   let apQt; $('#ap-q').addEventListener('input', (e) => { clearTimeout(apQt); apQt = setTimeout(() => { AP.q = e.target.value; drawApList(); }, 150); });
 
   // =====================================================================
