@@ -131,7 +131,31 @@ function saveDiag(db, all) {
     exemplos_pagos: pick(all.filter((r) => dateOnly(r.DATAPAGAMENTO)), 3) };
   db.prepare("INSERT INTO settings (key, value) VALUES ('ch_diag', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(diag));
 }
-function readDiag(db) { try { const r = db.prepare("SELECT value FROM settings WHERE key = 'ch_diag'").get(); return r ? JSON.parse(r.value) : null; } catch { return null; } }
+// sem envio novo ainda: monta o diagnóstico com o que já está gravado no banco
+function dbDiag(db) {
+  const t = today();
+  const all = db.prepare('SELECT chave, documento, status, tipo, parcela, totparc, data_conta, vencimento, valor_cents, descricao, data_pagamento, plano_cod, plano_desc, ativo, alterado_em FROM payables').all();
+  if (!all.length) return null;
+  const aberto = (r) => !r.data_pagamento && r.ativo;
+  const sem = all.filter((r) => aberto(r) && r.vencimento < t);
+  const pagos = all.filter((r) => r.data_pagamento);
+  const dist = {}, bump = (f, v) => { const k = String(v ?? '∅'); dist[f] ??= {}; dist[f][k] = (dist[f][k] || 0) + 1; };
+  for (const f of ['status', 'tipo', 'ativo']) {
+    for (const r of all) bump('todos.' + f.toUpperCase(), r[f]);
+    for (const r of sem) bump('vencidos_sem_pagto.' + f.toUpperCase(), r[f]);
+    for (const r of pagos) bump('pagos.' + f.toUpperCase(), r[f]);
+  }
+  const ex = (r) => ({ ...r, valor: (r.valor_cents / 100).toFixed(2) });
+  return { fonte: 'banco', at: Math.max(...all.map((r) => r.synced_at || 0)) || Date.now(), total: all.length, vencidos_sem_pagto: sem.length,
+    campos: [], valores: dist,
+    exemplos_vencidos: sem.sort((a, b) => b.vencimento.localeCompare(a.vencimento)).slice(0, 6).map(ex),
+    exemplos_pagos: pagos.slice(0, 3).map(ex),
+    hoje: all.filter((r) => aberto(r) && r.vencimento === t).map(ex) };
+}
+function readDiag(db) {
+  try { const r = db.prepare("SELECT value FROM settings WHERE key = 'ch_diag'").get(); if (r) return JSON.parse(r.value); } catch {}
+  try { return dbDiag(db); } catch { return null; }
+}
 
 function ingest(db, all, from, to) {
   try { saveDiag(db, all); } catch (e) { console.warn('[ch] diagnóstico:', e.message); }
