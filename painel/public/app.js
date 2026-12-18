@@ -365,7 +365,7 @@
       let e = 0; for (let i = 0; i <= 30; i++) { const d = addDays(t, i); if (isWorkday(d) && !(i === 0 && x.todayV)) e += x.exp(wday(d)); }
       const o = apSum(open.filter((r) => r.vencimento <= addDays(t, 30))), c = o ? e / o : 9.99;
       tile(c >= 1.1 ? 'ok' : c >= 1 ? 'warn' : 'bad', 'Cobertura · 30 dias', o ? pct(Math.min(c, 9.99)) : '—', o ? `Entradas previstas de ${brl0(e)} para ${brl0(o)} em contas (com vencidos).` : 'Sem contas nos próximos 30 dias.');
-      const pg = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= addDays(t, -90)), vp = apSum(pg), vl = apSum(pg.filter((r) => r.data_pagamento > r.vencimento));
+      const pg = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= addDays(t, -90)), vp = apSum(pg), vl = apSum(pg.filter((r) => paidLate(r)));
       if (pg.length) { const r = 1 - vl / vp; tile(r >= 0.9 ? 'ok' : r >= 0.75 ? 'warn' : 'bad', 'Pontualidade', pct(r), `do valor pago nos últimos 90 dias saiu até o vencimento.`); }
       const lm = addMonths(monthStart(t), -1), d = dreMonth(map, lm);
       if (d && d.fat) tile(d.res >= 0 ? (d.res / d.fat >= 0.05 ? 'ok' : 'warn') : 'bad', 'Resultado estimado', pct(d.res / d.fat), `Margem de ${esc(monthName(lm).split(' ')[0].toLowerCase())} depois de mercadoria e despesas (markup ${NUM.format(AP.cfg.markup)}%).`);
@@ -1020,6 +1020,9 @@
   const AP = { rows: [], sync: null, cfg: null, filter: '30', q: '', day: null, mvMonth: null, calMonth: null };
   const apOpen = (r) => !r.data_pagamento && r.ativo;
   const apSum = (list) => list.reduce((a, r) => a + r.valor_cents, 0);
+  // vencimento em sábado ou domingo pode ser pago na segunda sem atraso
+  const dueBiz = (r) => { const w = wday(r.vencimento); return w === 6 ? addDays(r.vencimento, 2) : w === 0 ? addDays(r.vencimento, 1) : r.vencimento; };
+  const paidLate = (r) => r.data_pagamento > dueBiz(r);
   const plural = (n, s, p) => `${NUM.format(n)} ${n === 1 ? s : p || s + 's'}`;
   const planoKey = (r) => r.plano_desc ? `${r.plano_cod ? r.plano_cod + ' ' : ''}${r.plano_desc}`.trim() : 'Sem plano de contas';
   // sem marcação salva, adivinha pelo nome do plano de contas
@@ -1082,9 +1085,9 @@
 
     // pontualidade: títulos pagos nos últimos 90 dias
     const pg = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= addDays(t, -90) && r.data_pagamento <= t);
-    const late = pg.filter((r) => r.data_pagamento > r.vencimento);
+    const late = pg.filter((r) => paidLate(r));
     const vpg = apSum(pg), vlate = apSum(late);
-    const avgDelay = late.length ? late.reduce((a, r) => a + daysBetween(r.vencimento, r.data_pagamento) * r.valor_cents, 0) / vlate : 0;
+    const avgDelay = late.length ? late.reduce((a, r) => a + daysBetween(dueBiz(r), r.data_pagamento) * r.valor_cents, 0) / vlate : 0;
     const prazo = open.filter((r) => r.vencimento >= t), vprazo = apSum(prazo);
     const prazoMed = vprazo ? prazo.reduce((a, r) => a + daysBetween(t, r.vencimento) * r.valor_cents, 0) / vprazo : 0;
     const maior = open.reduce((m, r) => (!m || r.valor_cents > m.valor_cents ? r : m), null);

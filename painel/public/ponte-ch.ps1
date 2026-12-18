@@ -72,24 +72,31 @@ function Enviar($json) {
 }
 # cria (ou acerta) a tarefa agendada com os horarios da configuracao
 function Agendar {
-  $nome = 'Corsani - Ponte CH'
+  $nome  = 'Corsani - Ponte CH'
+  $horas = ($Horarios -join ', ')
   try {
-    $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $Script + '"')
+    $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $Script + '"')
     $gat  = @($Horarios | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ })
-    $conf = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $conf = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
     $quem = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $atual = Get-ScheduledTask -TaskName $nome -ErrorAction SilentlyContinue
-    $horas = ($Horarios -join ', ')
     if ($atual) {
       $tem = @($atual.Triggers | ForEach-Object { ([datetime]$_.StartBoundary).ToString('HH:mm') }) -join ', '
-      if ($tem -eq $horas) { return }
-      Set-ScheduledTask -TaskName $nome -Trigger $gat -Action $acao -Settings $conf -Principal $quem | Out-Null
-    } else {
-      Register-ScheduledTask -TaskName $nome -Trigger $gat -Action $acao -Settings $conf -Principal $quem | Out-Null
+      if ($tem -eq $horas -and $atual.Principal.UserId -match 'SYSTEM' -and $atual.State -ne 'Disabled') { return }
+      Unregister-ScheduledTask -TaskName $nome -Confirm:$false -ErrorAction Stop
     }
-    Log ('Tarefa agendada "' + $nome + '": todos os dias as ' + $horas + '.')
+    Register-ScheduledTask -TaskName $nome -Trigger $gat -Action $acao -Settings $conf -Principal $quem -ErrorAction Stop | Out-Null
+    Log ('Tarefa agendada "' + $nome + '" criada: todos os dias as ' + $horas + ' (roda mesmo sem ninguem logado).')
+    Write-Host ''
+    Write-Host (' OK! A tarefa "' + $nome + '" vai rodar todos os dias as ' + $horas + '.') -ForegroundColor Green
   } catch {
-    Log ('AVISO: nao consegui agendar a tarefa (rode o PowerShell como administrador): ' + $_.Exception.Message)
+    Log ('ERRO AO AGENDAR: ' + $_.Exception.Message)
+    Write-Host ''
+    Write-Host '=================================================================' -ForegroundColor Red
+    Write-Host ' Os titulos foram enviados, mas NAO consegui criar a tarefa agendada.' -ForegroundColor Red
+    Write-Host ' Feche esta janela, clique com o botao direito no PowerShell,' -ForegroundColor Red
+    Write-Host ' escolha "Executar como administrador" e rode o script de novo.' -ForegroundColor Red
+    Write-Host '=================================================================' -ForegroundColor Red
   }
 }
 
@@ -100,6 +107,9 @@ function MsgDoErro($e) {
   }
   return $m
 }
+
+# a tarefa e criada (ou conferida) em toda execucao, antes de ler o CH
+Agendar
 
 try {
   if ($ChToken -like 'COLE_AQUI*') { throw 'Preencha o token do Integrador BI no topo do script (ChToken).' }
@@ -132,7 +142,6 @@ try {
   try { $resp = Enviar $corpo | ConvertFrom-Json }
   catch { throw ('O painel recusou o envio: ' + (MsgDoErro $_)) }
   Log ("OK: {0} titulos enviados ao painel." -f $resp.count)
-  Agendar
 }
 catch {
   $msg = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
