@@ -1071,11 +1071,14 @@
     const d7 = open.filter((r) => r.vencimento > t && r.vencimento <= addDays(t, 7)), d30 = open.filter((r) => r.vencimento > t && r.vencimento <= addDays(t, 30));
     const depois = open.filter((r) => r.vencimento > addDays(t, 30));
     const pagas = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= ms && r.data_pagamento <= t);
-    const T = apSum(open), parts = [['venc', 'Vencido', apSum(venc)], ['hoje', 'Hoje', apSum(hoje)], ['d30', 'Até 30 dias', apSum(d7) + apSum(d30)], ['dep', 'Depois de 30 dias', apSum(depois)]];
-    $('#ap-hero').innerHTML = `<div class="lbl">Total em aberto no CH</div><div class="big" title="${brl(T)}">${brl0(T)}</div>
-      <div class="sub">${plural(open.length, 'título')} · ${venc.length ? `<b class="neg">${brl0(apSum(venc))} vencidos</b>` : 'nada vencido'}</div>
-      <div class="stack" role="img" aria-label="Divisão do total em aberto">${parts.filter((p) => p[2] > 0).map(([c, , v]) => `<i class="sk ${c}" data-flex="${v}"></i>`).join('')}</div>
-      <div class="stack-l">${parts.map(([c, n, v]) => `<span><i class="sw ${c}"></i>${n} <b>${compact(v)}</b></span>`).join('')}</div>`;
+    const T = apSum(open), me = monthEnd(t), mName = F_MONTH.format(s2d(ms)).split(' ')[0];
+    const resto = open.filter((r) => r.vencimento > t && r.vencimento <= me), M = apSum(venc) + apSum(hoje) + apSum(resto);
+    const parts = [['venc', 'Vencido', apSum(venc)], ['hoje', 'Hoje', apSum(hoje)], ['d30', `Até ${fmtShort(me)}`, apSum(resto)]];
+    $('#ap-hero').innerHTML = `<div class="lbl">A pagar até o fim de ${esc(mName)}</div><div class="big" title="${brl(M)}">${brl0(M)}</div>
+      <div class="sub">${plural(venc.length + hoje.length + resto.length, 'título')} · ${venc.length ? `<b class="neg">${brl0(apSum(venc))} vencidos</b>` : 'nada vencido'}</div>
+      <div class="stack" role="img" aria-label="Divisão do mês">${parts.filter((p) => p[2] > 0).map(([c, , v]) => `<i class="sk ${c}" data-flex="${v}"></i>`).join('')}</div>
+      <div class="stack-l">${parts.map(([c, n, v]) => `<span><i class="sw ${c}"></i>${n} <b>${compact(v)}</b></span>`).join('')}</div>
+      <details class="all-open"><summary>Ver total em aberto de todos os meses</summary><b>${brl0(T)}</b> em ${plural(open.length, 'título')} · ${brl0(apSum(depois))} vencem depois de 30 dias</details>`;
     applyDims($('#ap-hero'));
     const k = (cls, lbl, list, sub) => `<div class="kpi ${cls}"><div class="lbl">${lbl}</div><div class="val">${brl0(apSum(list))}</div><div class="sub">${plural(list.length, 'título')}${sub ? ' · ' + sub : ''}</div></div>`;
     $('#ap-kpis').innerHTML = k(venc.length ? 'alert' : '', 'Vencidas', venc, venc.length ? `desde ${fmtShort(venc[0].vencimento)}` : 'em dia')
@@ -1387,6 +1390,22 @@
       + (list.length > 400 ? '<p class="muted">Mostrando os 400 primeiros. Use a busca para filtrar.</p>' : '');
   }
   $('#ap-filter').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; AP.filter = b.dataset.f; AP.day = null; for (const x of $$('#ap-filter button')) x.setAttribute('aria-pressed', String(x === b)); drawApCal(); drawApList(); });
+  // ---------- diagnóstico da integração ----------
+  $('#ap-diag').addEventListener('toggle', async (e) => {
+    if (!e.currentTarget.open) return;
+    const box = $('#ap-diag-b'); box.innerHTML = '<p class="muted">Carregando…</p>';
+    try {
+      const { diag: d } = await api('GET', '/api/pagar/diag');
+      if (!d) { box.innerHTML = '<p class="muted">Ainda não há dados. O diagnóstico é gravado no próximo envio da ponte.</p>'; return; }
+      const val = (pre) => Object.entries(d.valores).filter(([k]) => k.startsWith(pre)).map(([k, o]) => `<tr><th>${esc(k.slice(pre.length))}</th><td>${Object.entries(o).sort((a, b) => b[1] - a[1]).map(([v, n]) => `<code>${esc(v)}</code> ${NUM.format(n)}`).join(' · ')}</td></tr>`).join('');
+      box.innerHTML = `<p>Envio de ${esc(new Date(d.at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}: <b>${NUM.format(d.total)}</b> títulos, dos quais <b>${NUM.format(d.vencidos_sem_pagto)}</b> vencidos sem data de pagamento.</p>
+        <h3>Valores nos títulos vencidos sem data de pagamento</h3><div class="tablewrap"><table class="dg">${val('vencidos_sem_pagto.') || '<tr><td>—</td></tr>'}</table></div>
+        <h3>Valores em todos os títulos</h3><div class="tablewrap"><table class="dg">${val('todos.')}</table></div>
+        <h3>Campos recebidos do CH</h3><div class="tablewrap"><table class="dg"><tr><th>Campo</th><th>Preenchido</th><th>Exemplo</th></tr>${d.campos.map((c) => `<tr><td><code>${esc(c.campo)}</code></td><td>${NUM.format(c.preenchido)} de ${NUM.format(d.total)}</td><td>${esc(JSON.stringify(c.exemplo))}</td></tr>`).join('')}</table></div>
+        <h3>Exemplos de títulos vencidos sem data de pagamento (como vieram do CH)</h3><pre class="code">${esc(JSON.stringify(d.exemplos_vencidos, null, 1))}</pre>
+        <h3>Exemplos de títulos pagos</h3><pre class="code">${esc(JSON.stringify(d.exemplos_pagos, null, 1))}</pre>`;
+    } catch (x) { box.innerHTML = `<p class="err">${esc(x.message)}</p>`; }
+  });
   let apQt; $('#ap-q').addEventListener('input', (e) => { clearTimeout(apQt); apQt = setTimeout(() => { AP.q = e.target.value; drawApList(); }, 150); });
 
   // =====================================================================

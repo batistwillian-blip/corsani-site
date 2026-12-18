@@ -543,6 +543,20 @@ table.dre{min-width:640px;font-size:14px}
   .sec-link{margin-left:0}
 }
 
+/* a pagar: total geral recolhido e diagnóstico */
+.all-open{margin-top:14px;font-size:13px;color:#c4cbe6}
+.all-open summary{cursor:pointer;color:#d6dbef;text-decoration:underline;text-underline-offset:3px}
+.all-open b{color:#fff}
+.diag summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px;cursor:pointer;list-style:none}
+.diag summary::-webkit-details-marker{display:none}
+.diag summary h2::before{content:"▸ ";color:var(--ink-3)}
+.diag[open] summary h2::before{content:"▾ "}
+.diag h3{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--navy);margin:18px 0 8px}
+.diag .tablewrap{max-height:none}
+table.dg{font-size:13px}
+table.dg th{position:static;text-transform:none;letter-spacing:0;font-size:13px;color:var(--ink)}
+.diag pre.code{max-height:360px;overflow:auto;font-size:12px}
+
 /* tabelas */
 .tablewrap{overflow-x:auto;max-height:420px;overflow-y:auto}
 table{width:100%;border-collapse:collapse;font-size:14px}

@@ -383,6 +383,10 @@ async function api(req, res, url) {
     db.prepare("INSERT INTO settings (key, value) VALUES ('ap_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(cfg));
     return send(res, 200, { config: readApConfig() });
   }
+  if (p === '/api/pagar/diag' && m === 'GET') {
+    if (!admin) return fail(res, 403, 'Acesso restrito.');
+    return send(res, 200, { diag: ch.readDiag(db) });
+  }
   if (p === '/api/pagar/sync' && m === 'POST') {
     if (!admin) return fail(res, 403, 'Acesso restrito.');
     const st = await ch.sync(db);

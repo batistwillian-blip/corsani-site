@@ -111,7 +111,30 @@ async function fetchPagar(from, to) {
 }
 
 // grava os títulos recebidos (da busca direta ou da ponte); remove os que sumiram da janela
+// diagnóstico: guarda os campos que o CH manda e exemplos crus, para conferir como ele marca um título pago
+function saveDiag(db, all) {
+  const t = today(), keys = new Map(), dist = {};
+  const bump = (f, v) => { const k = String(v ?? '∅'); dist[f] ??= {}; dist[f][k] = (dist[f][k] || 0) + 1; };
+  const sem = all.filter((r) => !dateOnly(r.DATAPAGAMENTO) && dateOnly(r.VENCIMENTO) && dateOnly(r.VENCIMENTO) < t);
+  for (const r of all) for (const [k, v] of Object.entries(r)) { const o = keys.get(k) || { n: 0, filled: 0, ex: null }; o.n++; if (v !== null && v !== '' && v !== 0) { o.filled++; o.ex ??= v; } keys.set(k, o); }
+  // valores de campos curtos (status, tipo, situação…) entre os títulos "vencidos" sem data de pagamento e no total
+  for (const [k] of keys) {
+    const vals = new Set(all.slice(0, 5000).map((r) => r[k]));
+    if (vals.size > 12) continue;
+    for (const r of all) bump('todos.' + k, r[k]);
+    for (const r of sem) bump('vencidos_sem_pagto.' + k, r[k]);
+  }
+  const pick = (list, n) => list.slice(0, n).map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 120) : v])));
+  const diag = { at: Date.now(), total: all.length, vencidos_sem_pagto: sem.length,
+    campos: [...keys].map(([k, o]) => ({ campo: k, preenchido: o.filled, exemplo: typeof o.ex === 'string' ? o.ex.slice(0, 60) : o.ex })),
+    valores: dist, exemplos_vencidos: pick(sem.sort((a, b) => String(b.VENCIMENTO).localeCompare(String(a.VENCIMENTO))), 6),
+    exemplos_pagos: pick(all.filter((r) => dateOnly(r.DATAPAGAMENTO)), 3) };
+  db.prepare("INSERT INTO settings (key, value) VALUES ('ch_diag', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(diag));
+}
+function readDiag(db) { try { const r = db.prepare("SELECT value FROM settings WHERE key = 'ch_diag'").get(); return r ? JSON.parse(r.value) : null; } catch { return null; } }
+
 function ingest(db, all, from, to) {
+  try { saveDiag(db, all); } catch (e) { console.warn('[ch] diagnóstico:', e.message); }
   const now = Date.now();
   const up = db.prepare(`INSERT INTO payables (chave, empresa, documento, status, tipo, parcela, totparc, data_conta, vencimento, valor_cents,
       chave_clifor, descricao, data_pagamento, plano_cod, plano_desc, ativo, alterado_em, synced_at)
@@ -229,4 +252,4 @@ const status = () => ({
   host: mode() === 'direto' ? new URL(CFG.url).host : null, insecure: mode() === 'direto' && CFG.url.startsWith('http://'), ...state,
 });
 
-module.exports = { start, sync, status, pushAuthorized, handlePush };
+module.exports = { start, sync, status, pushAuthorized, handlePush, readDiag };
