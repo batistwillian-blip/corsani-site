@@ -165,6 +165,10 @@ function readDiag(db) {
 // Procura outros sinais de baixa no próprio registro e, se não houver, usa o STATUS:
 // um título vencido sem pagamento cujo STATUS só aparece em títulos pagos (e nunca nos que ainda vão vencer) está baixado.
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(String(v).replace(',', '.')));
+// no CH, ATIVO 1 = ativo e 2 = inativo/cancelado
+const ativoCH = (r) => (r.ATIVO === null || r.ATIVO === undefined || r.ATIVO === '' || Number(r.ATIVO) === 1 ? 1 : 0);
+// STATUS do CH: 1 = em aberto; 0 = quitado; 2 = baixado sem pagamento (agrupado/renegociado). Só o 1 fica em aberto.
+const STATUS_ABERTO = '1';
 function pagtoAlt(r) {
   for (const [k, v] of Object.entries(r)) {
     if (k === 'DATAPAGAMENTO' || !v) continue;
@@ -176,7 +180,7 @@ function quitadoPorValor(r) {
   const valor = num(r.VALOR);
   for (const [k, v] of Object.entries(r)) {
     if (/^SALDO/i.test(k) && num(v) !== null && Math.abs(num(v)) < 0.005 && valor > 0) return true;
-    if (/^(VALORPAGO|VLRPAGO|VLPAGO|VALOR_PAGO|VLRPGTO|VALORPGTO|TOTALPAGO)$/i.test(k) && valor > 0 && num(v) >= valor - 0.005) return true;
+    if (/^(VALORPAGO|VLRPAGO|VLPAGO|VALOR_PAGO|VLRPGTO|VALORPGTO|TOTALPAGO|RECEBPARCIAL)$/i.test(k) && valor > 0 && num(v) >= valor - 0.005) return true;
   }
   return false;
 }
@@ -184,12 +188,13 @@ function classificar(all, t) {
   const key = (r) => String(r.STATUS ?? '∅');
   const pg = (r) => { const d = dateOnly(r.DATAPAGAMENTO); return (d && d > '1900-01-01' ? d : null) || pagtoAlt(r); };
   const futuros = new Set(), pagos = new Set();
-  for (const r of all) { const v = dateOnly(r.VENCIMENTO); if (r.ATIVO === 0 || !v) continue; if (pg(r)) pagos.add(key(r)); else if (v >= t) futuros.add(key(r)); }
+  for (const r of all) { const v = dateOnly(r.VENCIMENTO); if (!ativoCH(r) || !v) continue; if (pg(r)) pagos.add(key(r)); else if (v >= t) futuros.add(key(r)); }
   const baixaStatus = new Set([...pagos].filter((s) => !futuros.has(s)));
   const fn = (r) => {
     const d = pg(r);
     if (d) return { sit: 'pago', data: d };
     if (quitadoPorValor(r)) return { sit: 'baixado', data: null };
+    if (r.STATUS !== null && r.STATUS !== undefined && r.STATUS !== '' && String(r.STATUS) !== STATUS_ABERTO) return { sit: 'baixado', data: null };
     const v = dateOnly(r.VENCIMENTO);
     if (v && v < t && futuros.size && baixaStatus.has(key(r))) return { sit: 'baixado', data: null };
     return { sit: 'aberto', data: null };
@@ -212,7 +217,8 @@ function reclassificar(db) {
   db.exec('BEGIN');
   try {
     for (const r of rows) {
-      const s = r.data_pagamento ? 'pago' : (r.vencimento < t && futuros.size && baixa.has(key(r))) ? 'baixado' : 'aberto';
+      const s = r.data_pagamento ? 'pago' : (r.status !== null && String(r.status) !== STATUS_ABERTO) ? 'baixado'
+        : (r.vencimento < t && futuros.size && baixa.has(key(r))) ? 'baixado' : 'aberto';
       n[s]++; up.run(s, r.chave);
     }
     db.exec('COMMIT');
@@ -240,7 +246,7 @@ function ingest(db, all, from, to) {
       const c = sit(r); resumo[c.sit]++;
       up.run(chave, r.CHAVEEMPRESA ?? null, String(r.DOCUMENTO ?? ''), r.STATUS ?? null, r.TIPO ?? null, r.PARCELA ?? null, r.TOTPARC ?? null,
         dateOnly(r.DATACONTA), venc, Math.round(Number(r.VALOR || 0) * 100), r.CHAVECLIFOR ?? null, String(r.DESCRICAO ?? '').slice(0, 300),
-        c.data, String(r.CODPLANOCTA ?? ''), String(r.DESCRPLANOCTA ?? ''), r.ATIVO === 0 ? 0 : 1, r.DATAHORAALT ? String(r.DATAHORAALT) : null, now, c.sit);
+        c.data, String(r.CODPLANOCTA ?? ''), String(r.DESCRPLANOCTA ?? ''), ativoCH(r), r.DATAHORAALT ? String(r.DATAHORAALT) : null, now, c.sit);
       n++;
     }
     // títulos da janela que sumiram do CH (excluídos lá) saem daqui também
