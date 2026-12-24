@@ -367,7 +367,7 @@ async function api(req, res, url) {
     if (!admin) return fail(res, 403, 'Acesso restrito.');
     const from = url.searchParams.get('from') || '0000-01-01', to = url.searchParams.get('to') || '9999-12-31';
     const rows = db.prepare(`SELECT chave, documento, status, parcela, totparc, data_conta, vencimento, valor_cents, descricao, data_pagamento,
-        plano_cod, plano_desc, ativo FROM payables WHERE vencimento BETWEEN ? AND ? ORDER BY vencimento, chave`).all(from, to);
+        plano_cod, plano_desc, ativo, situacao FROM payables WHERE vencimento BETWEEN ? AND ? ORDER BY vencimento, chave`).all(from, to);
     return send(res, 200, { rows, sync: ch.status(), config: readApConfig() });
   }
   // análise de vendas: markup, planos de contas que são mercadoria, despesas fora do CH

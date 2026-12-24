@@ -70,6 +70,9 @@ function init(db) {
     );
     CREATE INDEX IF NOT EXISTS payables_venc ON payables(vencimento);
   `);
+  // situação calculada na chegada: aberto | pago | baixado (quitado no CH sem data de pagamento)
+  const cols = db.prepare('PRAGMA table_info(payables)').all().map((c) => c.name);
+  if (!cols.includes('situacao')) db.exec("ALTER TABLE payables ADD COLUMN situacao TEXT");
 }
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -157,31 +160,73 @@ function readDiag(db) {
   try { return dbDiag(db); } catch { return null; }
 }
 
+// o CH pode quitar um título sem preencher DATAPAGAMENTO (baixa por agrupamento, renegociação, acerto…).
+// Procura outros sinais de baixa no próprio registro e, se não houver, usa o STATUS:
+// um título vencido sem pagamento cujo STATUS só aparece em títulos pagos (e nunca nos que ainda vão vencer) está baixado.
+const num = (v) => (v === null || v === undefined || v === '' ? null : Number(String(v).replace(',', '.')));
+function pagtoAlt(r) {
+  for (const [k, v] of Object.entries(r)) {
+    if (k === 'DATAPAGAMENTO' || !v) continue;
+    if (/^(DATA|DT).*(BAIXA|QUIT|LIQUID|PAGTO|PGTO)/i.test(k)) { const d = dateOnly(v); if (d && d > '1900-01-01') return d; }
+  }
+  return null;
+}
+function quitadoPorValor(r) {
+  const valor = num(r.VALOR);
+  for (const [k, v] of Object.entries(r)) {
+    if (/^SALDO/i.test(k) && num(v) !== null && Math.abs(num(v)) < 0.005 && valor > 0) return true;
+    if (/^(VALORPAGO|VLRPAGO|VLPAGO|VALOR_PAGO|VLRPGTO|VALORPGTO|TOTALPAGO)$/i.test(k) && valor > 0 && num(v) >= valor - 0.005) return true;
+  }
+  return false;
+}
+function classificar(all, t) {
+  const key = (r) => String(r.STATUS ?? '∅');
+  const pg = (r) => { const d = dateOnly(r.DATAPAGAMENTO); return (d && d > '1900-01-01' ? d : null) || pagtoAlt(r); };
+  const futuros = new Set(), pagos = new Set();
+  for (const r of all) { const v = dateOnly(r.VENCIMENTO); if (r.ATIVO === 0 || !v) continue; if (pg(r)) pagos.add(key(r)); else if (v >= t) futuros.add(key(r)); }
+  const baixaStatus = new Set([...pagos].filter((s) => !futuros.has(s)));
+  const fn = (r) => {
+    const d = pg(r);
+    if (d) return { sit: 'pago', data: d };
+    if (quitadoPorValor(r)) return { sit: 'baixado', data: null };
+    const v = dateOnly(r.VENCIMENTO);
+    if (v && v < t && futuros.size && baixaStatus.has(key(r))) return { sit: 'baixado', data: null };
+    return { sit: 'aberto', data: null };
+  };
+  fn.statusBaixa = [...baixaStatus];
+  return fn;
+}
+
 function ingest(db, all, from, to) {
   try { saveDiag(db, all); } catch (e) { console.warn('[ch] diagnóstico:', e.message); }
-  const now = Date.now();
+  const now = Date.now(), sit = classificar(all, today());
   const up = db.prepare(`INSERT INTO payables (chave, empresa, documento, status, tipo, parcela, totparc, data_conta, vencimento, valor_cents,
-      chave_clifor, descricao, data_pagamento, plano_cod, plano_desc, ativo, alterado_em, synced_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      chave_clifor, descricao, data_pagamento, plano_cod, plano_desc, ativo, alterado_em, synced_at, situacao)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(chave) DO UPDATE SET empresa=excluded.empresa, documento=excluded.documento, status=excluded.status, tipo=excluded.tipo,
       parcela=excluded.parcela, totparc=excluded.totparc, data_conta=excluded.data_conta, vencimento=excluded.vencimento,
       valor_cents=excluded.valor_cents, chave_clifor=excluded.chave_clifor, descricao=excluded.descricao, data_pagamento=excluded.data_pagamento,
-      plano_cod=excluded.plano_cod, plano_desc=excluded.plano_desc, ativo=excluded.ativo, alterado_em=excluded.alterado_em, synced_at=excluded.synced_at`);
-  let n = 0;
+      plano_cod=excluded.plano_cod, plano_desc=excluded.plano_desc, ativo=excluded.ativo, alterado_em=excluded.alterado_em, synced_at=excluded.synced_at, situacao=excluded.situacao`);
+  let n = 0; const resumo = { aberto: 0, pago: 0, baixado: 0, status_baixa: sit.statusBaixa };
   db.exec('BEGIN');
   try {
     for (const r of all) {
       const venc = dateOnly(r.VENCIMENTO); const chave = Number(r.CHAVE);
       if (!venc || !Number.isFinite(chave)) continue;
+      const c = sit(r); resumo[c.sit]++;
       up.run(chave, r.CHAVEEMPRESA ?? null, String(r.DOCUMENTO ?? ''), r.STATUS ?? null, r.TIPO ?? null, r.PARCELA ?? null, r.TOTPARC ?? null,
         dateOnly(r.DATACONTA), venc, Math.round(Number(r.VALOR || 0) * 100), r.CHAVECLIFOR ?? null, String(r.DESCRICAO ?? '').slice(0, 300),
-        dateOnly(r.DATAPAGAMENTO), String(r.CODPLANOCTA ?? ''), String(r.DESCRPLANOCTA ?? ''), r.ATIVO === 0 ? 0 : 1, r.DATAHORAALT ? String(r.DATAHORAALT) : null, now);
+        c.data, String(r.CODPLANOCTA ?? ''), String(r.DESCRPLANOCTA ?? ''), r.ATIVO === 0 ? 0 : 1, r.DATAHORAALT ? String(r.DATAHORAALT) : null, now, c.sit);
       n++;
     }
     // títulos da janela que sumiram do CH (excluídos lá) saem daqui também
     db.prepare('DELETE FROM payables WHERE vencimento BETWEEN ? AND ? AND synced_at < ?').run(from, to, now);
+    // antes da janela o CH não é mais consultado: título sem pagamento que ficou para trás não pode ser conferido e sai
+    db.prepare("DELETE FROM payables WHERE vencimento < ? AND synced_at < ? AND data_pagamento IS NULL").run(from, now);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
+  try { const d = readDiag(db); if (d && d.fonte !== 'banco') { d.resumo = resumo; db.prepare("UPDATE settings SET value = ? WHERE key = 'ch_diag'").run(JSON.stringify(d)); } } catch {}
+  console.log(`[ch] ${n} títulos: ${resumo.aberto} em aberto, ${resumo.pago} pagos, ${resumo.baixado} baixados sem data (STATUS ${resumo.status_baixa.join(', ') || '—'}).`);
   return n;
 }
 

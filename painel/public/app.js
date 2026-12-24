@@ -1018,7 +1018,7 @@
     for (const el of $$('[data-flex]', box)) el.style.flex = el.dataset.flex;
   }
   const AP = { rows: [], sync: null, cfg: null, filter: '30', q: '', day: null, mvMonth: null, calMonth: null };
-  const apOpen = (r) => !r.data_pagamento && r.ativo;
+  const apOpen = (r) => !r.data_pagamento && r.ativo && (r.situacao ? r.situacao === 'aberto' : true);
   const apSum = (list) => list.reduce((a, r) => a + r.valor_cents, 0);
   // vencimento em sábado ou domingo pode ser pago na segunda sem atraso
   const dueBiz = (r) => { const w = wday(r.vencimento); return w === 6 ? addDays(r.vencimento, 2) : w === 0 ? addDays(r.vencimento, 1) : r.vencimento; };
@@ -1371,6 +1371,7 @@
   // ---------- lista ----------
   function apStatus(r, t) {
     if (r.data_pagamento) return `<span class="st paga">Paga ${fmtShort(r.data_pagamento)}</span>`;
+    if (r.situacao === 'baixado') return '<span class="st paga">Baixada no CH</span>';
     if (r.vencimento < t) { const n = daysBetween(r.vencimento, t); return `<span class="st venc">Vencida há ${n} dia${n > 1 ? 's' : ''}</span>`; }
     if (r.vencimento === t) return '<span class="st hoje">Vence hoje</span>';
     return '<span class="st aberto">Em aberto</span>';
@@ -1408,7 +1409,8 @@
       if (!d) { box.innerHTML = '<p class="muted">Ainda não há dados. O diagnóstico é gravado no próximo envio da ponte.</p>'; return; }
       const val = (pre) => Object.entries(d.valores).filter(([k]) => k.startsWith(pre)).map(([k, o]) => `<tr><th>${esc(k.slice(pre.length))}</th><td>${Object.entries(o).sort((a, b) => b[1] - a[1]).map(([v, n]) => `<code>${esc(v)}</code> ${NUM.format(n)}`).join(' · ')}</td></tr>`).join('');
       const hoje = d.hoje ? `<h3>Em aberto com vencimento hoje no portal (${plural(d.hoje.length, 'título')}, ${brl(d.hoje.reduce((a, r) => a + r.valor_cents, 0))}) — confira com o relatório do CH</h3><div class="tablewrap"><table class="dg"><tr><th>Doc.</th><th>Parc.</th><th>Descrição</th><th>Valor</th><th>STATUS</th><th>TIPO</th></tr>${d.hoje.map((r) => `<tr><td>${esc(r.documento)}</td><td>${r.parcela}/${r.totparc}</td><td>${esc(r.descricao)}</td><td>${brl(r.valor_cents)}</td><td><code>${esc(String(r.status))}</code></td><td><code>${esc(String(r.tipo))}</code></td></tr>`).join('')}</table></div>` : '';
-      box.innerHTML = (d.fonte === 'banco' ? '<p class="muted">Montado com os títulos já gravados. No próximo envio da ponte aparecem também os campos crus do CH.</p>' : '') + hoje + `<p>Envio de ${esc(new Date(d.at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}: <b>${NUM.format(d.total)}</b> títulos, dos quais <b>${NUM.format(d.vencidos_sem_pagto)}</b> vencidos sem data de pagamento.</p>
+      const rs = d.resumo ? `<p>Como o portal classificou o último envio: <b>${NUM.format(d.resumo.aberto || 0)}</b> em aberto, <b>${NUM.format(d.resumo.pago || 0)}</b> pagos com data, <b>${NUM.format(d.resumo.baixado || 0)}</b> baixados no CH sem data de pagamento${d.resumo.status_baixa?.length ? ` (STATUS ${d.resumo.status_baixa.map((x) => `<code>${esc(x)}</code>`).join(', ')})` : ''}.</p>` : '';
+      box.innerHTML = rs + (d.fonte === 'banco' ? '<p class="muted">Montado com os títulos já gravados. No próximo envio da ponte aparecem também os campos crus do CH.</p>' : '') + hoje + `<p>Envio de ${esc(new Date(d.at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))}: <b>${NUM.format(d.total)}</b> títulos, dos quais <b>${NUM.format(d.vencidos_sem_pagto)}</b> vencidos sem data de pagamento.</p>
         <h3>Valores nos títulos vencidos sem data de pagamento</h3><div class="tablewrap"><table class="dg">${val('vencidos_sem_pagto.') || '<tr><td>—</td></tr>'}</table></div>
         ${d.fonte === 'banco' ? `<h3>Valores nos títulos pagos</h3><div class="tablewrap"><table class="dg">${val('pagos.')}</table></div>` : ''}
         <h3>Valores em todos os títulos</h3><div class="tablewrap"><table class="dg">${val('todos.')}</table></div>
