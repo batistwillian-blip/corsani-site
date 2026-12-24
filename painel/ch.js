@@ -73,6 +73,7 @@ function init(db) {
   // situação calculada na chegada: aberto | pago | baixado (quitado no CH sem data de pagamento)
   const cols = db.prepare('PRAGMA table_info(payables)').all().map((c) => c.name);
   if (!cols.includes('situacao')) db.exec("ALTER TABLE payables ADD COLUMN situacao TEXT");
+  try { reclassificar(db); } catch (e) { console.warn('[ch] reclassificação:', e.message); }
 }
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -196,6 +197,29 @@ function classificar(all, t) {
   fn.statusBaixa = [...baixaStatus];
   return fn;
 }
+
+// aplica a mesma regra aos títulos já gravados (sem esperar o próximo envio da ponte)
+function reclassificar(db) {
+  const t = today(), janela = addDaysIso(t, -180);
+  const velhos = db.prepare("DELETE FROM payables WHERE vencimento < ? AND data_pagamento IS NULL").run(janela).changes;
+  const rows = db.prepare('SELECT chave, vencimento, status, data_pagamento, ativo FROM payables').all();
+  const key = (r) => String(r.status ?? '∅');
+  const futuros = new Set(), pagos = new Set();
+  for (const r of rows) { if (!r.ativo) continue; if (r.data_pagamento) pagos.add(key(r)); else if (r.vencimento >= t) futuros.add(key(r)); }
+  const baixa = new Set([...pagos].filter((s) => !futuros.has(s)));
+  const up = db.prepare('UPDATE payables SET situacao = ? WHERE chave = ?');
+  const n = { aberto: 0, pago: 0, baixado: 0 };
+  db.exec('BEGIN');
+  try {
+    for (const r of rows) {
+      const s = r.data_pagamento ? 'pago' : (r.vencimento < t && futuros.size && baixa.has(key(r))) ? 'baixado' : 'aberto';
+      n[s]++; up.run(s, r.chave);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  if (rows.length || velhos) console.log(`[ch] títulos gravados: ${velhos} antigos sem pagamento removidos; ${n.aberto} em aberto, ${n.pago} pagos, ${n.baixado} baixados (STATUS ${[...baixa].join(', ') || '—'}).`);
+}
+const addDaysIso = (d, k) => new Date(new Date(d + 'T12:00:00Z').getTime() + k * 864e5).toISOString().slice(0, 10);
 
 function ingest(db, all, from, to) {
   try { saveDiag(db, all); } catch (e) { console.warn('[ch] diagnóstico:', e.message); }
