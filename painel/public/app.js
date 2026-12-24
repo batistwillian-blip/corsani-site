@@ -80,7 +80,7 @@
   let toastT;
   function toast(msg) {
     const t = $('#toast'); t.textContent = msg; t.hidden = false;
-    clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 3200);
+    clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, Math.max(3200, msg.length * 55));
   }
   function showErr(el, msg) { el.textContent = msg; el.hidden = !msg; }
 
@@ -1039,6 +1039,7 @@
     $('#ap-setup').hidden = AP.sync.configured; $('#ap-body').hidden = !AP.sync.configured && !AP.rows.length;
     $('#ap-sync-go').hidden = !AP.sync.configured;
     $('#ap-sync-go').textContent = AP.sync.mode === 'ponte' ? 'Recarregar' : 'Sincronizar agora';
+    $('#ap-sync-go').title = AP.sync.mode === 'ponte' ? 'Mostra de novo o último envio da loja. Dados novos do CH só chegam quando a ponte roda no servidor da loja.' : '';
     if ($('#ap-body').hidden) return;
     fillMvCfg();
     drawApTop(); drawMv(); drawApWeeks(); drawApCal(); drawApMonths(); drawApFlow(); drawApAging(); drawApPlan(); drawApCred(); drawApList();
@@ -1060,8 +1061,16 @@
     const b = e.currentTarget; b.disabled = true;
     try {
       if (AP.sync.mode !== 'ponte') { $('#ap-sync').textContent = 'Sincronizando com o CH…'; await api('POST', '/api/pagar/sync'); toast('Contas a pagar atualizadas.'); }
-    } catch (x) { toast(x.message); }
-    finally { b.disabled = false; renderPagar().catch((x) => toast(x.message)); }
+      else { $('#ap-sync').textContent = 'Recarregando…'; }
+      await renderPagar();
+      if (AP.sync.mode === 'ponte') {
+        const w = AP.sync.last_ok ? new Date(AP.sync.last_ok).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }) : null;
+        toast(w ? `Tela recarregada com o último envio da loja (${w}). O portal não alcança o CH: para trazer dados novos agora, rode a ponte no servidor da loja.`
+          : 'Ainda não chegou nenhum envio da ponte da loja.');
+      }
+      if ($('#ap-diag').open) $('#ap-diag').dispatchEvent(new Event('toggle'));
+    } catch (x) { toast(x.message); renderPagar().catch(() => {}); }
+    finally { b.disabled = false; }
   });
 
   // ---------- raio-x ----------
