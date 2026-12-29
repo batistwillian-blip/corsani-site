@@ -195,7 +195,7 @@ function readSettings() {
   return { metas };
 }
 
-const AP_DEFAULT = { markup: 80, mercadoria: null, extras_cents: 0, vencidas: true };
+const AP_DEFAULT = { markup: 80, mercadoria: null, extras_cents: 0, vencidas: true, imposto_pct: 0, cartao_pct: 0, impostos: null };
 function readApConfig() {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'ap_config'").get();
   try { return { ...AP_DEFAULT, ...(row ? JSON.parse(row.value) : {}) }; } catch { return { ...AP_DEFAULT }; }
@@ -380,7 +380,12 @@ async function api(req, res, url) {
     if (!Number.isFinite(extras) || extras < 0 || extras > 1e12) return fail(res, 400, 'Valor de despesas extras inválido.');
     let merc = null;
     if (Array.isArray(b.mercadoria)) merc = b.mercadoria.slice(0, 500).map((x) => String(x).slice(0, 200));
-    const cfg = { markup, mercadoria: merc, extras_cents: extras, vencidas: b.vencidas !== false };
+    const imp = Number(b.imposto_pct || 0), card = Number(b.cartao_pct || 0);
+    if (!Number.isFinite(imp) || imp < 0 || imp > 50) return fail(res, 400, 'Percentual de imposto inválido (0 a 50).');
+    if (!Number.isFinite(card) || card < 0 || card > 20) return fail(res, 400, 'Percentual de taxa de cartão inválido (0 a 20).');
+    let impostos = null;
+    if (Array.isArray(b.impostos)) impostos = b.impostos.slice(0, 500).map((x) => String(x).slice(0, 200));
+    const cfg = { markup, mercadoria: merc, extras_cents: extras, vencidas: b.vencidas !== false, imposto_pct: imp, cartao_pct: card, impostos };
     db.prepare("INSERT INTO settings (key, value) VALUES ('ap_config', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(cfg));
     return send(res, 200, { config: readApConfig() });
   }

@@ -378,9 +378,10 @@
     const t = todaySP(), b = monthEnd(k) < t ? monthEnd(k) : t, mk = AP.cfg.markup / 100;
     const fat = sumDays(daysIn(map, k, b));
     const paid = AP.rows.filter((r) => r.data_pagamento && r.data_pagamento >= k && r.data_pagamento <= b);
-    const merc = apSum(paid.filter(isMerc)), desp = apSum(paid.filter((r) => !isMerc(r))), extra = AP.cfg.extras_cents || 0;
-    const cmv = fat / (1 + mk), lb = fat - cmv, res = lb - desp - extra;
-    return { k, fat, cmv, lb, desp, extra, res, merc, caixa: fat - merc - desp - extra, parcial: b < monthEnd(k) };
+    const merc = apSum(paid.filter(isMerc)), despTot = apSum(paid.filter((r) => !isMerc(r))), extra = AP.cfg.extras_cents || 0;
+    const vc = varCfg(), desp = despTot - (vc.imp ? apSum(paid.filter(isTax)) : 0), imp = fat * vc.imp, card = fat * vc.card;
+    const cmv = fat / (1 + mk), lb = fat - cmv, res = lb - imp - card - desp - extra;
+    return { k, fat, cmv, lb, imp, card, desp, extra, res, merc, caixa: fat - merc - despTot - extra, parcial: b < monthEnd(k) };
   }
   function drawDre(map) {
     const t = todaySP(), m0 = monthStart(t);
@@ -389,7 +390,7 @@
     const cols = []; for (let k = [addMonths(m0, -5), apM].sort().at(-1); k <= m0; k = addMonths(k, 1)) cols.push(dreMonth(map, k));
     $('#dre-h').textContent = `Markup ${NUM.format(AP.cfg.markup)}% · margem bruta ${pct(AP.cfg.markup / (100 + AP.cfg.markup))}`;
     $('#res-sub').textContent = 'Estimativa a partir do caixa lançado e dos títulos pagos no CH';
-    const tot = cols.filter((c) => !c.parcial).reduce((a, c) => { for (const k of ['fat', 'cmv', 'lb', 'desp', 'extra', 'res', 'merc', 'caixa']) a[k] = (a[k] || 0) + c[k]; return a; }, {});
+    const tot = cols.filter((c) => !c.parcial).reduce((a, c) => { for (const k of ['fat', 'cmv', 'lb', 'imp', 'card', 'desp', 'extra', 'res', 'merc', 'caixa']) a[k] = (a[k] || 0) + c[k]; return a; }, {});
     const nFull = cols.filter((c) => !c.parcial).length;
     const v = (n, neg) => `${neg && n ? '− ' : ''}${brl0(Math.abs(n))}`;
     const row = (cls, lbl, key, neg, fmt) => `<tr class="${cls}"><th scope="row">${lbl}</th>${cols.map((c) => `<td>${fmt ? fmt(c) : v(c[key], neg)}</td>`).join('')}${nFull ? `<td class="tot">${fmt ? fmt(tot) : v(tot[key], neg)}</td>` : ''}</tr>`;
@@ -399,7 +400,9 @@
       ${row('main', 'Faturamento (entradas de caixa)', 'fat')}
       ${row('', '(−) Custo da mercadoria vendida', 'cmv', true)}
       ${row('sub', '= Lucro bruto', 'lb')}
-      ${row('', '(−) Despesas pagas no CH', 'desp', true)}
+      ${varCfg().imp ? row('', '(−) Impostos sobre a venda', 'imp', true) : ''}
+      ${varCfg().card ? row('', '(−) Taxas de cartão', 'card', true) : ''}
+      ${row('', varCfg().imp ? '(−) Despesas fixas pagas no CH' : '(−) Despesas pagas no CH', 'desp', true)}
       ${AP.cfg.extras_cents ? row('', '(−) Despesas fora do CH', 'extra', true) : ''}
       ${row('res', '= Resultado estimado', 'res', false, (c) => `<span class="${c.res < 0 ? 'neg' : 'pos'}">${c.res < 0 ? '− ' : ''}${brl0(Math.abs(c.res))}</span>`)}
       ${row('pctr', 'Margem líquida', null, false, mg)}
@@ -1028,6 +1031,12 @@
   // sem marcação salva, adivinha pelo nome do plano de contas
   const MERC_RX = /fornec|mercad|compra|estoque|revenda|\bcmv\b|materia/i;
   const isMerc = (r) => { const k = planoKey(r); return AP.cfg?.mercadoria ? AP.cfg.mercadoria.includes(k) : MERC_RX.test(k); };
+  // imposto sobre a venda (DAS/Simples): custo variável. INSS, FGTS e IR da folha não entram.
+  const TAX_RX = /\b(das|simples|icms|pis|cofins|iss|impostos?)\b/i, TAX_NOT = /inss|fgts|irrf|patronal|folha/i;
+  const isTaxK = (k) => (AP.cfg?.impostos ? AP.cfg.impostos.includes(k) : TAX_RX.test(k) && !TAX_NOT.test(k));
+  const isTax = (r) => !isMerc(r) && isTaxK(planoKey(r));
+  // custos variáveis sobre a venda, em fração: imposto (se informado) e taxa de cartão
+  const varCfg = (cfg = AP.cfg) => ({ imp: Number(cfg?.imposto_pct || 0) / 100, card: Number(cfg?.cartao_pct || 0) / 100 });
 
   async function renderPagar() {
     const t = todaySP();
@@ -1140,7 +1149,10 @@
     const M = apSum(inMonth.filter(isMerc)), Dch = apSum(inMonth.filter((r) => !isMerc(r))), X = cfg.extras_cents || 0, V = apSum(venc);
     const D = Dch + X, P = M + D;
     const caixa = P + V;                                 // entradas para pagar tudo
-    const equil = margem > 0 ? D / margem : Infinity;    // margem bruta cobre as despesas
+    // ponto de equilíbrio: despesas fixas ÷ margem de contribuição (margem bruta − imposto − cartão)
+    const vc = varCfg(cfg), mc = margem - vc.imp - vc.card;
+    const Dfix = D - (vc.imp ? apSum(inMonth.filter(isTax)) : 0);
+    const equil = mc > 0 ? Dfix / mc : Infinity;
     const meta = Math.max(caixa, equil);
     // dias úteis e projeção pelas entradas de caixa
     const map = byDay(S.all || []), exp = weekdayExpect(map, t);
@@ -1148,8 +1160,8 @@
     const d0 = a > t ? a : map.get(t) ? addDays(t, 1) : t;
     let dias = 0, proj = 0;
     for (let d = d0; d <= b; d = addDays(d, 1)) if (isWorkday(d)) { dias++; proj += exp(wday(d)); }
-    return { a, b, mk, margem, M, Dch, X, D, P, V, caixa, equil, meta, dias, proj, hasCash: map.size > 0, inMonth, venc,
-      cmv: meta / (1 + mk), lucro: meta * margem - D, potencial: M * (1 + mk) };
+    return { a, b, mk, margem, mc, Dfix, M, Dch, X, D, P, V, caixa, equil, meta, dias, proj, hasCash: map.size > 0, inMonth, venc,
+      cmv: meta / (1 + mk), lucro: meta * mc - Dfix, potencial: M * (1 + mk) };
   }
   function drawMv() {
     const t = todaySP(), c = mvCalc(AP.mvMonth), cur = AP.mvMonth === monthStart(t);
@@ -1175,7 +1187,7 @@
       ${c.X ? row('Despesas fora do CH', brl0(c.X), 'sub', 'informadas nos ajustes') : ''}
       ${c.V ? row('Vencidos em aberto (colocar em dia)', brl0(c.V), 'sub warn', `${plural(c.venc.length, 'título')}`) : ''}
       ${row('= Entradas para pagar tudo', brl0(c.caixa), `tot ${which === 'caixa' ? 'pick' : ''}`, 'meta de caixa')}
-      ${row(`Despesas ÷ margem de ${pct(c.margem)}`, brl0(c.equil), `tot ${which === 'equil' ? 'pick' : ''}`, 'ponto de equilíbrio: venda em que o lucro bruto paga as despesas')}
+      ${row(c.mc < c.margem ? `Despesas fixas ÷ margem de ${pct(c.mc)} (margem bruta ${pct(c.margem)} − imposto − cartão)` : `Despesas ÷ margem de ${pct(c.margem)}`, Number.isFinite(c.equil) ? brl0(c.equil) : 'margem insuficiente', `tot ${which === 'equil' ? 'pick' : ''}`, 'ponto de equilíbrio: venda em que o lucro bruto paga as despesas')}
       <div class="cr res"><span>Meta mínima <small>o maior dos dois</small></span><b>${brl0(c.meta)}</b></div>
       <div class="mv-facts">
         <div><span>Custo da mercadoria vendida</span><b>${brl0(c.cmv)}</b></div>
@@ -1230,6 +1242,8 @@
     $('#mv-markup').value = NUM.format(c.markup);
     $('#mv-extras').value = c.extras_cents ? (c.extras_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '';
     $('#mv-venc').checked = c.vencidas !== false;
+    $('#mv-imp').value = c.imposto_pct ? NUM.format(c.imposto_pct) : '';
+    $('#mv-card').value = c.cartao_pct ? NUM.format(c.cartao_pct) : '';
     drawMercChips();
   }
   function drawMercChips() {
@@ -1239,14 +1253,28 @@
     const box = $('#mv-merc');
     if (!list.length) { box.innerHTML = '<span class="muted">Nenhum plano de contas nos títulos.</span>'; return; }
     box.innerHTML = list.map(([k, v]) => `<button type="button" class="chip" data-k="${esc(k)}" aria-pressed="${AP.cfg.mercadoria ? AP.cfg.mercadoria.includes(k) : MERC_RX.test(k)}">${esc(k)} <small>${compact(v)}</small></button>`).join('');
+    const merc = new Set($$('#mv-merc .chip[aria-pressed=true]').map((c) => c.dataset.k));
+    const imps = list.filter(([k]) => !merc.has(k));
+    $('#mv-imps').innerHTML = imps.length ? imps.map(([k, v]) => `<button type="button" class="chip" data-k="${esc(k)}" aria-pressed="${isTaxK(k)}">${esc(k)} <small>${compact(v)}</small></button>`).join('') : '<span class="muted">Nenhum plano de despesa nos títulos.</span>';
   }
+  $('#mv-imps').addEventListener('click', async (e) => {
+    const chip = e.target.closest('.chip'); if (!chip) return;
+    chip.setAttribute('aria-pressed', String(chip.getAttribute('aria-pressed') !== 'true'));
+    const impostos = $$('#mv-imps .chip[aria-pressed=true]').map((c) => c.dataset.k);
+    try { await saveMvCfg({ impostos }); drawMv(); } catch (x) { toast(x.message); }
+  });
   async function saveMvCfg(extra = {}) {
     const mk = Number(String($('#mv-markup').value).replace(/\./g, '').replace(',', '.'));
     if (!Number.isFinite(mk) || mk < 0 || mk > 1000) { toast('Markup inválido. Exemplo: 80'); return false; }
     const raw = $('#mv-extras').value.trim(), ex = raw ? parseMoney(raw) : 0;
     if (!Number.isFinite(ex) || ex < 0) { toast('Valor de despesas inválido. Exemplo: 25.000,00'); return false; }
     const mercadoria = extra.mercadoria !== undefined ? extra.mercadoria : AP.cfg.mercadoria;
-    const r = await api('PUT', '/api/pagar/config', { markup: mk, extras_cents: ex, vencidas: $('#mv-venc').checked, mercadoria });
+    const impostos = extra.impostos !== undefined ? extra.impostos : AP.cfg.impostos;
+    const num = (id) => { const v = String($(id).value).trim(); return v ? Number(v.replace(/\./g, '').replace(',', '.')) : 0; };
+    const imp = num('#mv-imp'), card = num('#mv-card');
+    if (!Number.isFinite(imp) || imp < 0 || imp > 50) { toast('Imposto inválido. Exemplo: 6'); return false; }
+    if (!Number.isFinite(card) || card < 0 || card > 20) { toast('Taxa de cartão inválida. Exemplo: 2,5'); return false; }
+    const r = await api('PUT', '/api/pagar/config', { markup: mk, extras_cents: ex, vencidas: $('#mv-venc').checked, mercadoria, impostos, imposto_pct: imp, cartao_pct: card });
     AP.cfg = r.config; return true;
   }
   $('#mv-save').addEventListener('click', async (e) => {
@@ -1257,7 +1285,7 @@
     const chip = e.target.closest('.chip'); if (!chip) return;
     chip.setAttribute('aria-pressed', String(chip.getAttribute('aria-pressed') !== 'true'));
     const mercadoria = $$('#mv-merc .chip[aria-pressed=true]').map((c) => c.dataset.k);
-    try { await saveMvCfg({ mercadoria }); drawMv(); } catch (x) { toast(x.message); }
+    try { await saveMvCfg({ mercadoria }); drawMercChips(); drawMv(); } catch (x) { toast(x.message); }
   });
   const mvGo = (n) => { const t = monthStart(todaySP()), next = addMonths(AP.mvMonth, n); if (next < t || next > addMonths(t, 6)) return; AP.mvMonth = next; drawMv(); };
   $('#mv-prev').addEventListener('click', () => mvGo(-1));
@@ -1672,6 +1700,7 @@
     // ano da abertura: o balanço começa no dia em que a loja abriu
     const abriu = abertura && abertura > `${Y}-01-01` && abertura <= ye, ys = abriu ? abertura : `${Y}-01-01`;
     const cfg = ap.config, mk = cfg.markup / 100, margem = mk / (1 + mk), extra = cfg.extras_cents || 0;
+    const vc = varCfg(cfg), mc = margem - vc.imp - vc.card;   // margem de contribuição
     const rows = ap.rows.filter((r) => r.ativo);
     const map = byDay(all);
     const ent = all.filter((r) => r.date >= ys && r.date <= fim);
@@ -1693,9 +1722,12 @@
       const cov = ativo && !!apFrom && k >= apFrom;
       const paid = cov ? rows.filter((r) => r.data_pagamento && r.data_pagamento >= k && r.data_pagamento <= b) : [];
       const merc = apSum(paid.filter(isMerc)), desp = apSum(paid) - merc;
+      const impPago = apSum(paid.filter(isTax)), despFixa = vc.imp ? desp - impPago : desp;
+      const imposto = fat * vc.imp, cartao = fat * vc.card;
       const cmv = fat / (1 + mk), lb = fat - cmv;
       return { k, b, ativo, abertura: a > k, parcial: ativo && (b < monthEnd(k) || a > k), dias: ds.length, fat, fatPY, meta: metaFor(k.slice(0, 7)), cov, paid,
-        pago: merc + desp, merc, desp, cmv, lb, res: cov ? lb - desp - extra : null, caixa: cov ? fat - merc - desp - extra : null };
+        pago: merc + desp, merc, desp, impPago, despFixa, imposto, cartao, cmv, lb,
+        res: cov ? lb - imposto - cartao - despFixa - extra : null, caixa: cov ? fat - merc - desp - extra : null };
     });
     const act = mon.filter((m) => m.ativo && m.fat > 0), cheios = act.filter((m) => !m.parcial);
     const fatY = act.reduce((a, m) => a + m.fat, 0), fatPY = mon.reduce((a, m) => a + m.fatPY, 0), dias = act.reduce((a, m) => a + m.dias, 0);
@@ -1706,12 +1738,13 @@
     const temPY = fatPY > 0, PY = Y - 1;
 
     const cov = mon.filter((m) => m.cov);
-    const T = cov.reduce((a, m) => { for (const x of ['fat', 'pago', 'merc', 'desp', 'cmv', 'lb', 'res', 'caixa']) a[x] += m[x]; a.extra += extra; return a; },
-      { fat: 0, pago: 0, merc: 0, desp: 0, cmv: 0, lb: 0, res: 0, caixa: 0, extra: 0 });
+    const T = cov.reduce((a, m) => { for (const x of ['fat', 'pago', 'merc', 'desp', 'impPago', 'despFixa', 'imposto', 'cartao', 'cmv', 'lb', 'res', 'caixa']) a[x] += m[x]; a.extra += extra; return a; },
+      { fat: 0, pago: 0, merc: 0, desp: 0, impPago: 0, despFixa: 0, imposto: 0, cartao: 0, cmv: 0, lb: 0, res: 0, caixa: 0, extra: 0 });
     const covTxt = cov.length ? `${mNome(cov[0]).toLowerCase()} a ${mNome(cov.at(-1)).toLowerCase()}` : '';
     const covCheios = cov.filter((m) => !m.parcial);
-    const despMes = covCheios.length ? covCheios.reduce((a, m) => a + m.desp + extra, 0) / covCheios.length : 0;
-    const pe = margem ? despMes / margem : 0;
+    // ponto de equilíbrio = despesas fixas do mês ÷ margem de contribuição (margem bruta − imposto − cartão)
+    const despMes = covCheios.length ? covCheios.reduce((a, m) => a + m.despFixa + extra, 0) / covCheios.length : 0;
+    const pe = mc > 0 ? despMes / mc : 0;
     const fatCovMes = covCheios.length ? covCheios.reduce((a, m) => a + m.fat, 0) / covCheios.length : 0;
 
     // formas de pagamento, dia da semana, trimestres, melhores dias
@@ -1731,7 +1764,8 @@
     const grp = (list, key) => { const g = new Map(); for (const r of list) { const k = key(r); const o = g.get(k) || { v: 0, c: 0 }; o.v += r.valor_cents; o.c++; g.set(k, o); } return [...g].map(([n, o]) => ({ n, v: o.v, c: o.c })).sort((a, b) => b.v - a.v); };
     const planos = grp(paidY.filter((r) => !isMerc(r)), planoKey);
     // maiores pagamentos por fornecedor: agrupa pelo código do fornecedor no CH (a descrição muda a cada nota)
-    const limpa = (d) => String(d || '').replace(/^\s*(compra|pagamento|pgto|pagto)\s*[-–:]\s*/i, '').replace(/\bNF\s*(de\s*)?entrada\b\s*[\w./-]*/gi, '').replace(/\s*[-–/|]\s*$/, '').replace(/\s{2,}/g, ' ').trim();
+    const limpa = (d) => String(d || '').replace(/^\s*(compra|pagamento|pgto|pagto)\s*[-–:]\s*/i, '').replace(/\bNF\s*(de\s*)?entrada\b\s*[\w./-]*/gi, '')
+      .replace(/\bFORN(EC(EDOR)?)?\.?\s*(n[º°o]\.?\s*)?\d+\s*[-–:]?/gi, '').replace(/^[\s\-–|/:]+|[\s\-–|/:]+$/g, '').replace(/\s{2,}/g, ' ').trim();
     const fornLbl = new Map();
     for (const r of paidY) {
       if (r.chave_clifor === null || r.chave_clifor === undefined) continue;
@@ -1760,6 +1794,7 @@
     const cresc = fatPY ? fatY / fatPY - 1 : null;
     pt(cresc === null ? 'info' : cresc >= 0 ? 'ok' : 'bad', `A loja faturou <b>${brl0(fatY)}</b> em ${Y}${abriu ? `, desde a abertura em ${fmtDate(abertura)}${parcial ? ` até ${fmtDate(fim)}` : ''}` : parcial ? ` (até ${fmtDate(fim)})` : ''}${cresc === null ? '' : `, ${cresc >= 0 ? 'um crescimento' : 'uma queda'} de <b>${pct(Math.abs(cresc))}</b> sobre o mesmo período de ${Y - 1} (${brl0(fatPY)})`}.`);
     const mkPadrao = Number(cfg.markup) === 80;
+    if (rows.length && (!vc.imp || !vc.card)) pt('warn', `${!vc.imp && !vc.card ? 'O <b>imposto sobre a venda</b> (DAS/Simples) e a <b>taxa de cartão</b> não estão informados' : !vc.imp ? 'O <b>imposto sobre a venda</b> (DAS/Simples) não está informado' : 'A <b>taxa de cartão</b> não está informada'} em Contas a pagar → Ajustes da análise. Eles crescem junto com as vendas e reduzem a margem: sem eles, o resultado e o ponto de equilíbrio ficam otimistas.`);
     if (mkPadrao && rows.length) pt('warn', `O <b>resultado estimado</b> usa markup de 80%, que é o valor padrão do painel. Confirme o markup médio real da loja em Contas a pagar → Ajustes da análise: o resultado muda muito com ele (veja a tabela em "Resultado do período").`);
     pt('info', `Em média, entraram <b>${brl0(mediaMes)}</b> por mês${cheios.length && cheios.length < act.length ? ' completo' : ''} e <b>${brl0(fatY / (dias || 1))}</b> por dia de venda, em ${NUM.format(dias)} dias com movimento.`);
     if (best && worst && best !== worst) pt('info', `O melhor mês foi <b>${mNome(best).toLowerCase()}</b> (${brl0(best.fat)}) e o mais fraco foi <b>${mNome(worst).toLowerCase()}</b> (${brl0(worst.fat)}): uma diferença de ${pct(best.fat / worst.fat - 1)}.`);
@@ -1772,7 +1807,8 @@
       if (sobra > T.fat * 0.1) pt('warn', `<b>Confira o saldo:</b> pelas contas pagas no CH, sobraram ${brl0(sobra)} de ${covTxt}. Esse dinheiro precisa estar no banco ou no caixa da empresa. Se não estiver, há pagamentos que não passam pelo CH (fatura de cartão, retirada dos sócios, impostos ou salários pagos direto) ou entradas lançadas a mais.`);
       pt(sobra >= 0 ? 'ok' : 'bad', `<b>Entrou × saiu</b> de ${covTxt}: entraram <b>${brl0(T.fat)}</b> e saíram <b>${brl0(saiu)}</b>. ${sobra >= 0 ? 'Sobraram' : 'Faltaram'} <b>${brl0(Math.abs(sobra))}</b>: para cada R$ 100 que entraram, saíram ${brl(Math.round(saiu / (T.fat || 1) * 10000))}.`);
       pt(T.res >= 0 ? (T.res / (T.fat || 1) >= 0.05 ? 'ok' : 'warn') : 'bad', `Nesse período, o resultado estimado foi <b>${T.res < 0 ? 'prejuízo' : 'lucro'} de ${brl0(Math.abs(T.res))}</b>, ou ${pct(Math.abs(T.res) / (T.fat || 1))} do faturamento.`);
-      if (pe && fatCovMes) pt(fatCovMes >= pe ? 'ok' : 'bad', `Para cobrir as despesas, a loja precisa vender pelo menos <b>${brl0(pe)} por mês</b> (ponto de equilíbrio). Vendeu em média ${brl0(fatCovMes)}: ${fatCovMes >= pe ? `uma folga de ${brl0(fatCovMes - pe)}` : `faltaram ${brl0(pe - fatCovMes)}`} por mês.`);
+      if (mc <= 0) pt('bad', `Com markup de ${NUM.format(cfg.markup)}%, imposto de ${pct(vc.imp)} e cartão de ${pct(vc.card)}, a margem não cobre os custos variáveis: não existe ponto de equilíbrio. Revise os ajustes.`);
+      if (pe && fatCovMes) pt(fatCovMes >= pe ? 'ok' : 'bad', `Para cobrir as despesas fixas, a loja precisa vender pelo menos <b>${brl0(pe)} por mês</b> (ponto de equilíbrio: ${brl0(despMes)} de despesas fixas ÷ ${pct(mc)} de margem de contribuição). Vendeu em média ${brl0(fatCovMes)}: ${fatCovMes >= pe ? `uma folga de ${brl0(fatCovMes - pe)}` : `faltaram ${brl0(pe - fatCovMes)}`} por mês.`);
       if (vp) pt(ate5 / vp >= 0.9 ? 'info' : 'warn', `Pela data de baixa no CH, ${pct(1 - vl / vp)} do valor pago foi baixado até o vencimento e <b>${pct(ate5 / vp)} até 5 dias depois</b>${late.length ? ` (atraso médio de ${NUM.format(Math.round(atrasoMedio))} dias)` : ''}. Se a baixa é lançada no CH alguns dias depois do pagamento, o atraso real é menor.`);
     }
     if (atual && rows.length) {
@@ -1831,14 +1867,16 @@
       ${dreL('main', 'Faturamento', brl0(T.fat), 'Tudo o que entrou no caixa da loja.')}
       ${dreL('', '(−) Custo da mercadoria vendida', '− ' + brl0(T.cmv), `Quanto custou o que foi vendido. Estimado pelo markup de ${NUM.format(cfg.markup)}%: cada R$ 100 vendidos custaram cerca de ${brl0(10000 / (1 + mk))}.`)}
       ${dreL('sub', '= Lucro bruto', brl0(T.lb), `O que sobra da venda depois de pagar a mercadoria (${pct(margem)} da venda).`)}
-      ${dreL('', '(−) Despesas pagas', '− ' + brl0(T.desp), 'Contas pagas no CH que não são compra de mercadoria: salários, impostos, aluguel, energia, etc.')}
+      ${vc.imp ? dreL('', '(−) Imposto sobre a venda', '− ' + brl0(T.imposto), `${pct(vc.imp)} das vendas (DAS/Simples), informado nos ajustes. Os pagamentos desses impostos no CH (${brl0(T.impPago)}) não entram de novo nas despesas.`) : ''}
+      ${vc.card ? dreL('', '(−) Taxas de cartão', '− ' + brl0(T.cartao), `${pct(vc.card)} das vendas, descontados pela maquininha.`) : ''}
+      ${dreL('', vc.imp ? '(−) Despesas fixas pagas' : '(−) Despesas pagas', '− ' + brl0(T.despFixa), vc.imp ? 'Contas pagas no CH que não são mercadoria nem imposto sobre a venda: salários, encargos, aluguel, energia, etc.' : 'Contas pagas no CH que não são compra de mercadoria: salários, impostos, aluguel, energia, etc.')}
       ${extra ? dreL('', '(−) Despesas fora do CH', '− ' + brl0(T.extra), `Despesas informadas no painel que não passam pelo CH (${brl0(extra)} por mês).`) : ''}
       ${dreL('res', '= Resultado estimado', sg(T.res), T.res >= 0 ? 'Quanto a empresa ganhou no período.' : 'Quanto a empresa perdeu no período.')}
       ${dreL('pctr', 'Margem líquida', pct(T.res / (T.fat || 1)), 'De cada R$ 100 vendidos, quanto virou resultado.')}
     </tbody></table>
     <h3 class="bl-h3">Se o markup real for outro</h3>
     <p class="muted">O custo da mercadoria não vem do CH: é calculado pelo markup. A tabela mostra o resultado do mesmo período com outros markups${mkPadrao ? '. <b>O markup de 80% ainda é o padrão do painel e não foi confirmado.</b>' : '.'}</p>
-    <table class="dre bl-mini bl-sens"><thead><tr><th>Markup</th><th>Custo da mercadoria</th><th>Resultado</th><th>Margem</th></tr></thead><tbody>${[...new Set([30, 40, 50, 60, 80, Number(cfg.markup)])].sort((a, b) => a - b).map((x) => { const cm = T.fat / (1 + x / 100), rs = T.fat - cm - T.desp - T.extra; return `<tr${x === Number(cfg.markup) ? ' class="cur"' : ''}><th scope="row">${NUM.format(x)}%${x === Number(cfg.markup) ? ' <small>(usado)</small>' : ''}</th><td>${brl0(cm)}</td><td>${sg(rs)}</td><td>${pct(rs / (T.fat || 1))}</td></tr>`; }).join('')}</tbody></table>
+    <table class="dre bl-mini bl-sens"><thead><tr><th>Markup</th><th>Custo da mercadoria</th><th>Resultado</th><th>Margem</th></tr></thead><tbody>${[...new Set([30, 40, 50, 60, 80, Number(cfg.markup)])].sort((a, b) => a - b).map((x) => { const cm = T.fat / (1 + x / 100), rs = T.fat - cm - T.imposto - T.cartao - T.despFixa - T.extra; return `<tr${x === Number(cfg.markup) ? ' class="cur"' : ''}><th scope="row">${NUM.format(x)}%${x === Number(cfg.markup) ? ' <small>(usado)</small>' : ''}</th><td>${brl0(cm)}</td><td>${sg(rs)}</td><td>${pct(rs / (T.fat || 1))}</td></tr>`; }).join('')}</tbody></table>
     <p class="muted">Para comparar: as compras de mercadoria pagas no período somaram ${brl0(T.merc)}, ou ${pct(T.merc / (T.fat || 1))} do faturamento${T.merc ? ` (equivale a um markup de ${NUM.format(Math.round((T.fat / T.merc - 1) * 100))}% se todo o estoque comprado tivesse sido vendido)` : ''}. Compras de estoque da abertura deixam essa conta menos precisa.</p>` : '<p class="muted">Ainda não há títulos do CH para este ano.</p>';
 
     const sec = (titulo, hint, html) => `<section class="pano-sec bl-sec"><div class="sec-h"><h2>${titulo}</h2>${hint ? `<span class="hint">${hint}</span>` : ''}</div>${html}</section>`;
@@ -1875,8 +1913,8 @@
         <article class="card span2"><div class="card-h"><h2>Pontualidade e ponto de equilíbrio</h2></div><div class="bl-facts">
           <div><span class="lbl">Baixado até o vencimento</span><b>${vp ? pct(1 - vl / vp) : '—'}</b><small>do valor pago, pela data de baixa no CH</small></div>
           <div><span class="lbl">Até 5 dias depois</span><b>${vp ? pct(ate5 / vp) : '—'}</b><small>${late.length ? `atraso médio de ${NUM.format(Math.round(atrasoMedio))} dias nas ${plural(late.length, 'conta')} com atraso` : 'nenhuma conta com atraso'}</small></div>
-          <div><span class="lbl">Despesas por mês</span><b>${despMes ? brl0(despMes) : '—'}</b><small>média dos meses completos</small></div>
-          <div><span class="lbl">Ponto de equilíbrio</span><b>${pe ? brl0(pe) : '—'}</b><small>venda mínima por mês para cobrir as despesas</small></div>
+          <div><span class="lbl">Despesas fixas por mês</span><b>${despMes ? brl0(despMes) : '—'}</b><small>média dos meses completos${extra ? ', com as de fora do CH' : ''}</small></div>
+          <div><span class="lbl">Ponto de equilíbrio</span><b>${pe ? brl0(pe) : '—'}</b><small>venda mínima por mês · margem de contribuição de ${pct(mc)}</small></div>
         </div></article>
       </div>`) : ''}
 
@@ -1897,7 +1935,7 @@
         <li><b>Contas pagas</b> vêm do CH (contas a pagar), pela data de pagamento. ${v0 ? `O CH tem títulos a partir de ${fmtDate(v0)}; antes disso o balanço mostra só as vendas.` : 'Ainda não há títulos do CH.'}</li>
         <li><b>Custo da mercadoria</b> é uma estimativa pelo markup de ${NUM.format(cfg.markup)}%, porque o painel não tem o custo real de cada venda. O resultado é <b>gerencial</b>: serve para decisão, não substitui o balanço contábil.</li>
         <li><b>Mercadoria × despesa</b> segue os planos de contas marcados em Contas a pagar → Ajustes da análise.</li>
-        <li><b>Ponto de equilíbrio</b> = despesas do mês ÷ margem bruta (${pct(margem)}).</li>
+        <li><b>Ponto de equilíbrio</b> = despesas fixas do mês ÷ margem de contribuição. Margem de contribuição = margem bruta (${pct(margem)}) − imposto sobre a venda (${pct(vc.imp)}) − taxa de cartão (${pct(vc.card)}) = <b>${pct(mc)}</b>.${vc.imp ? ' Os pagamentos de imposto sobre a venda no CH saem das despesas fixas para não contar duas vezes.' : ''}</li>
       </ul></div>`)}`;
 
     for (const el of $$('[data-h]', box)) el.style.height = el.dataset.h + '%';

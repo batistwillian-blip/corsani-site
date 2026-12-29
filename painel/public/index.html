@@ -261,12 +261,16 @@
               <div class="mv-cfg">
                 <div class="fld"><label for="mv-markup">Markup mínimo <small>(% sobre o custo)</small></label><div class="money"><input id="mv-markup" inputmode="decimal" autocomplete="off"><span>%</span></div></div>
                 <div class="fld"><label for="mv-extras">Despesas fora do CH no mês <small>(folha, impostos, pró-labore…)</small></label><div class="money"><span>R$</span><input id="mv-extras" inputmode="decimal" autocomplete="off" placeholder="0,00"></div></div>
+                <div class="fld"><label for="mv-imp">Imposto sobre a venda <small>(DAS/Simples, % das vendas)</small></label><div class="money"><input id="mv-imp" inputmode="decimal" autocomplete="off" placeholder="0"><span>%</span></div></div>
+                <div class="fld"><label for="mv-card">Taxa de cartão <small>(média sobre todas as vendas, %)</small></label><div class="money"><input id="mv-card" inputmode="decimal" autocomplete="off" placeholder="0"><span>%</span></div></div>
                 <label class="check mv-ck"><input type="checkbox" id="mv-venc"> Incluir na meta os títulos já vencidos em aberto (colocar em dia)</label>
                 <button class="btn btn-y" type="button" id="mv-save">Salvar ajustes</button>
               </div>
               <div class="mv-merc">
                 <p class="fld-t">O que é <b>mercadoria</b> (compra para revenda)? <span class="muted">Toque para marcar ou desmarcar. O resto conta como despesa.</span></p>
                 <div class="chips" id="mv-merc"></div>
+                <p class="fld-t">Quais planos são <b>imposto sobre a venda</b> (DAS, Simples)? <span class="muted">Com o % de imposto preenchido, esses pagamentos saem das despesas fixas e o imposto entra como % das vendas, sem contar duas vezes. Não marque INSS, FGTS nem folha.</span></p>
+                <div class="chips" id="mv-imps"></div>
               </div>
             </article>
           </div>
