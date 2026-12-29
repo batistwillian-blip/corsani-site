@@ -133,13 +133,16 @@ function MsgDoErro($e) {
   return $m
 }
 
+# pergunta ao painel se ha pedido de atualizacao e desde quando ler o CH (o painel pede desde a abertura da loja)
+$p = $null
+try {
+  $r = Invoke-WebRequest -Uri ($PainelUrl.TrimEnd('/') + '/api/ch/pedido') -UseBasicParsing -TimeoutSec 30 -Headers @{ Authorization = "Bearer $Chave" }
+  $p = $Utf8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+} catch { }
+
 if ($Pedido) {
   # chamada da tarefa de pedidos: so segue para ler o CH se alguem pediu no painel
-  try {
-    $r = Invoke-WebRequest -Uri ($PainelUrl.TrimEnd('/') + '/api/ch/pedido') -UseBasicParsing -TimeoutSec 30 -Headers @{ Authorization = "Bearer $Chave" }
-    $p = $Utf8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
-  } catch { exit 0 }   # painel fora do ar ou sem internet: tenta de novo no proximo minuto
-  if (-not $p.pending) { exit 0 }
+  if (-not $p -or -not $p.pending) { exit 0 }   # sem pedido, ou painel fora do ar: tenta de novo no proximo minuto
   Log 'Pedido de atualizacao feito no painel.'
 } else {
   # as tarefas sao criadas (ou conferidas) em toda execucao normal, antes de ler o CH
@@ -155,6 +158,7 @@ try {
   $hoje = (Get-Date).Date
   $de = $hoje.AddDays(-$DiasAtras); $ate = $hoje.AddDays($DiasFrente)
   $inv = [Globalization.CultureInfo]::InvariantCulture
+  if ($p -and $p.desde) { try { $d = [datetime]::ParseExact([string]$p.desde, 'yyyy-MM-dd', $inv); if ($d -lt $de) { $de = $d } } catch { } }
   $partes = New-Object System.Collections.Generic.List[string]
   $a = $de
   while ($a -le $ate) {

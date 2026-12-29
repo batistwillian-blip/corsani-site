@@ -1681,7 +1681,8 @@
 
     // o CH só tem títulos a partir de uma data (a ponte busca 180 dias para trás): meses antes disso ficam sem pagamentos
     let v0 = null; for (const r of rows) if (!v0 || r.vencimento < v0) v0 = r.vencimento;
-    const apFrom = v0 ? (v0.endsWith('-01') ? v0 : addMonths(monthStart(v0), 1)) : null;
+    // se o CH cobre desde a abertura (ou até 15 dias depois), o mês da abertura já conta
+    const apFrom = !v0 ? null : v0 <= addDays(ys, 15) ? monthStart(ys) : v0.endsWith('-01') ? v0 : addMonths(monthStart(v0), 1);
 
     const M = []; for (let i = 1; i <= 12; i++) { const k = `${Y}-${String(i).padStart(2, '0')}-01`; if (monthEnd(k) >= ys) M.push(k); }
     const mon = M.map((k) => {
@@ -1725,10 +1726,27 @@
     // contas: pagamentos do ano (meses cobertos pelo CH)
     const paidY = cov.flatMap((m) => m.paid);
     const vp = apSum(paidY), late = paidY.filter((r) => paidLate(r)), vl = apSum(late);
+    const ate5 = apSum(paidY.filter((r) => daysBetween(dueBiz(r), r.data_pagamento) <= 5));
     const atrasoMedio = late.length ? late.reduce((a, r) => a + daysBetween(dueBiz(r), r.data_pagamento), 0) / late.length : 0;
     const grp = (list, key) => { const g = new Map(); for (const r of list) { const k = key(r); const o = g.get(k) || { v: 0, c: 0 }; o.v += r.valor_cents; o.c++; g.set(k, o); } return [...g].map(([n, o]) => ({ n, v: o.v, c: o.c })).sort((a, b) => b.v - a.v); };
     const planos = grp(paidY.filter((r) => !isMerc(r)), planoKey);
-    const credores = grp(paidY, credor);
+    // maiores pagamentos por fornecedor: agrupa pelo código do fornecedor no CH (a descrição muda a cada nota)
+    const limpa = (d) => String(d || '').replace(/^\s*(compra|pagamento|pgto|pagto)\s*[-–:]\s*/i, '').replace(/\bNF\s*(de\s*)?entrada\b\s*[\w./-]*/gi, '').replace(/\s*[-–/|]\s*$/, '').replace(/\s{2,}/g, ' ').trim();
+    const fornLbl = new Map();
+    for (const r of paidY) {
+      if (r.chave_clifor === null || r.chave_clifor === undefined) continue;
+      const n = limpa(credor(r)); if (!n || /^\d+$/.test(n)) continue;
+      const m = fornLbl.get(r.chave_clifor) || new Map(); m.set(n, (m.get(n) || 0) + 1); fornLbl.set(r.chave_clifor, m);
+    }
+    const fornNome = (r) => {
+      if (r.chave_clifor === null || r.chave_clifor === undefined) return limpa(credor(r)) || 'Sem descrição';
+      const m = fornLbl.get(r.chave_clifor); if (m) return [...m].sort((a, b) => b[1] - a[1])[0][0];
+      return `Fornecedor cód. ${r.chave_clifor}`;
+    };
+    const credores = grp(paidY, (r) => (r.chave_clifor === null || r.chave_clifor === undefined ? 'd:' + fornNome(r) : 'c:' + r.chave_clifor)).map((x) => {
+      const r = paidY.find((y) => (y.chave_clifor === null || y.chave_clifor === undefined ? 'd:' + fornNome(y) : 'c:' + y.chave_clifor) === x.n);
+      return { ...x, n: fornNome(r), tip0: `${plural(x.c, 'título')}` };
+    });
     const atual = Y === Y0;
     const open = rows.filter(apOpen);
     const vencidas = open.filter((r) => r.vencimento < t);
@@ -1741,17 +1759,21 @@
     const pt = (st, html) => pts.push(`<li class="is-${st}"><span class="mk" aria-hidden="true"></span><p>${html}</p></li>`);
     const cresc = fatPY ? fatY / fatPY - 1 : null;
     pt(cresc === null ? 'info' : cresc >= 0 ? 'ok' : 'bad', `A loja faturou <b>${brl0(fatY)}</b> em ${Y}${abriu ? `, desde a abertura em ${fmtDate(abertura)}${parcial ? ` até ${fmtDate(fim)}` : ''}` : parcial ? ` (até ${fmtDate(fim)})` : ''}${cresc === null ? '' : `, ${cresc >= 0 ? 'um crescimento' : 'uma queda'} de <b>${pct(Math.abs(cresc))}</b> sobre o mesmo período de ${Y - 1} (${brl0(fatPY)})`}.`);
+    const mkPadrao = Number(cfg.markup) === 80;
+    if (mkPadrao && rows.length) pt('warn', `O <b>resultado estimado</b> usa markup de 80%, que é o valor padrão do painel. Confirme o markup médio real da loja em Contas a pagar → Ajustes da análise: o resultado muda muito com ele (veja a tabela em "Resultado do período").`);
     pt('info', `Em média, entraram <b>${brl0(mediaMes)}</b> por mês${cheios.length && cheios.length < act.length ? ' completo' : ''} e <b>${brl0(fatY / (dias || 1))}</b> por dia de venda, em ${NUM.format(dias)} dias com movimento.`);
     if (best && worst && best !== worst) pt('info', `O melhor mês foi <b>${mNome(best).toLowerCase()}</b> (${brl0(best.fat)}) e o mais fraco foi <b>${mNome(worst).toLowerCase()}</b> (${brl0(worst.fat)}): uma diferença de ${pct(best.fat / worst.fat - 1)}.`);
-    if (formas.length) pt('info', `<b>${esc(formas[0].n)}</b> foi a forma de pagamento mais usada, com ${pct(formas[0].v / fatY)} do que entrou${formas[1] ? `, seguida de ${esc(formas[1].n.toLowerCase())} (${pct(formas[1].v / fatY)})` : ''}.`);
+    const semForma = !formas.length || (formas.length === 1 && formas[0].n === 'Não informado');
+    if (!semForma) pt('info', `<b>${esc(formas[0].n)}</b> foi a forma de pagamento mais usada, com ${pct(formas[0].v / fatY)} do que entrou${formas[1] ? `, seguida de ${esc(formas[1].n.toLowerCase())} (${pct(formas[1].v / fatY)})` : ''}.`);
     if (metasM.length) pt(batidas.length >= metasM.length / 2 ? 'ok' : 'warn', `A meta de faturamento foi batida em <b>${batidas.length} de ${metasM.length}</b> ${metasM.length === 1 ? 'mês' : 'meses'} com meta definida.`);
     if (cov.length) {
       pt('info', `De ${covTxt} (período com dados do CH), a empresa pagou <b>${brl0(T.pago)}</b> em contas: ${pct(T.merc / (T.pago || 1))} em mercadoria e ${pct(T.desp / (T.pago || 1))} em despesas.`);
       const saiu = T.pago + T.extra, sobra = T.fat - saiu;
+      if (sobra > T.fat * 0.1) pt('warn', `<b>Confira o saldo:</b> pelas contas pagas no CH, sobraram ${brl0(sobra)} de ${covTxt}. Esse dinheiro precisa estar no banco ou no caixa da empresa. Se não estiver, há pagamentos que não passam pelo CH (fatura de cartão, retirada dos sócios, impostos ou salários pagos direto) ou entradas lançadas a mais.`);
       pt(sobra >= 0 ? 'ok' : 'bad', `<b>Entrou × saiu</b> de ${covTxt}: entraram <b>${brl0(T.fat)}</b> e saíram <b>${brl0(saiu)}</b>. ${sobra >= 0 ? 'Sobraram' : 'Faltaram'} <b>${brl0(Math.abs(sobra))}</b>: para cada R$ 100 que entraram, saíram ${brl(Math.round(saiu / (T.fat || 1) * 10000))}.`);
       pt(T.res >= 0 ? (T.res / (T.fat || 1) >= 0.05 ? 'ok' : 'warn') : 'bad', `Nesse período, o resultado estimado foi <b>${T.res < 0 ? 'prejuízo' : 'lucro'} de ${brl0(Math.abs(T.res))}</b>, ou ${pct(Math.abs(T.res) / (T.fat || 1))} do faturamento.`);
       if (pe && fatCovMes) pt(fatCovMes >= pe ? 'ok' : 'bad', `Para cobrir as despesas, a loja precisa vender pelo menos <b>${brl0(pe)} por mês</b> (ponto de equilíbrio). Vendeu em média ${brl0(fatCovMes)}: ${fatCovMes >= pe ? `uma folga de ${brl0(fatCovMes - pe)}` : `faltaram ${brl0(pe - fatCovMes)}`} por mês.`);
-      if (vp) pt(1 - vl / vp >= 0.9 ? 'ok' : 1 - vl / vp >= 0.75 ? 'warn' : 'bad', `<b>${pct(1 - vl / vp)}</b> do valor pago saiu até o vencimento${late.length ? `; as contas pagas com atraso atrasaram em média ${NUM.format(Math.round(atrasoMedio))} dias` : ''}.`);
+      if (vp) pt(ate5 / vp >= 0.9 ? 'info' : 'warn', `Pela data de baixa no CH, ${pct(1 - vl / vp)} do valor pago foi baixado até o vencimento e <b>${pct(ate5 / vp)} até 5 dias depois</b>${late.length ? ` (atraso médio de ${NUM.format(Math.round(atrasoMedio))} dias)` : ''}. Se a baixa é lançada no CH alguns dias depois do pagamento, o atraso real é menor.`);
     }
     if (atual && rows.length) {
       pt(vencidas.length ? 'bad' : 'ok', vencidas.length ? `Hoje há <b>${brl0(apSum(vencidas))}</b> em contas vencidas (${plural(vencidas.length, 'título')}).` : 'Hoje não há contas vencidas no CH.');
@@ -1813,7 +1835,11 @@
       ${extra ? dreL('', '(−) Despesas fora do CH', '− ' + brl0(T.extra), `Despesas informadas no painel que não passam pelo CH (${brl0(extra)} por mês).`) : ''}
       ${dreL('res', '= Resultado estimado', sg(T.res), T.res >= 0 ? 'Quanto a empresa ganhou no período.' : 'Quanto a empresa perdeu no período.')}
       ${dreL('pctr', 'Margem líquida', pct(T.res / (T.fat || 1)), 'De cada R$ 100 vendidos, quanto virou resultado.')}
-    </tbody></table>` : '<p class="muted">Ainda não há títulos do CH para este ano.</p>';
+    </tbody></table>
+    <h3 class="bl-h3">Se o markup real for outro</h3>
+    <p class="muted">O custo da mercadoria não vem do CH: é calculado pelo markup. A tabela mostra o resultado do mesmo período com outros markups${mkPadrao ? '. <b>O markup de 80% ainda é o padrão do painel e não foi confirmado.</b>' : '.'}</p>
+    <table class="dre bl-mini bl-sens"><thead><tr><th>Markup</th><th>Custo da mercadoria</th><th>Resultado</th><th>Margem</th></tr></thead><tbody>${[...new Set([30, 40, 50, 60, 80, Number(cfg.markup)])].sort((a, b) => a - b).map((x) => { const cm = T.fat / (1 + x / 100), rs = T.fat - cm - T.desp - T.extra; return `<tr${x === Number(cfg.markup) ? ' class="cur"' : ''}><th scope="row">${NUM.format(x)}%${x === Number(cfg.markup) ? ' <small>(usado)</small>' : ''}</th><td>${brl0(cm)}</td><td>${sg(rs)}</td><td>${pct(rs / (T.fat || 1))}</td></tr>`; }).join('')}</tbody></table>
+    <p class="muted">Para comparar: as compras de mercadoria pagas no período somaram ${brl0(T.merc)}, ou ${pct(T.merc / (T.fat || 1))} do faturamento${T.merc ? ` (equivale a um markup de ${NUM.format(Math.round((T.fat / T.merc - 1) * 100))}% se todo o estoque comprado tivesse sido vendido)` : ''}. Compras de estoque da abertura deixam essa conta menos precisa.</p>` : '<p class="muted">Ainda não há títulos do CH para este ano.</p>';
 
     const sec = (titulo, hint, html) => `<section class="pano-sec bl-sec"><div class="sec-h"><h2>${titulo}</h2>${hint ? `<span class="hint">${hint}</span>` : ''}</div>${html}</section>`;
     const kpi = (lbl, val, sub, cls = '') => `<article class="kpi ${cls}"><span class="lbl">${lbl}</span><span class="val">${val}</span><span class="sub">${sub}</span></article>`;
@@ -1835,7 +1861,7 @@
       ${sec('Tabela do ano', 'Saldo de caixa = entradas − contas pagas. Resultado = depois do custo da mercadoria e das despesas.', `<div class="card"><div class="dre-wrap"><table class="dre bl-tbl"><thead><tr><th></th><th>Faturamento</th>${temPY ? `<th>vs. ${PY}</th>` : ''}<th>Dias de venda</th><th>Média por dia</th>${temMeta ? '<th>Meta</th>' : ''}<th>Contas pagas</th><th>Saldo de caixa</th><th>Resultado</th></tr></thead><tbody>${linhas}${totRow}</tbody></table></div>${cov.length && cov.length < act.length ? `<p class="muted">Contas pagas e resultado só aparecem de ${covTxt}: o CH só guarda os títulos a partir de ${fmtDate(v0)}.</p>` : ''}</div>`)}
 
       ${sec('Como a loja vendeu', '', `<div class="grid2">
-        <article class="card"><div class="card-h"><h2>Formas de pagamento</h2><span class="hint">Quanto entrou por cada forma</span></div><div class="hbars" id="bl-formas"></div></article>
+        <article class="card"><div class="card-h"><h2>Formas de pagamento</h2><span class="hint">Quanto entrou por cada forma</span></div>${semForma ? '<p class="muted">As entradas foram importadas da planilha de caixa sem a forma de pagamento (Pix, cartão, dinheiro…). Para ter este quadro, lance a forma de pagamento em cada entrada.</p>' : '<div class="hbars" id="bl-formas"></div>'}</article>
         <article class="card"><div class="card-h"><h2>Dias da semana</h2><span class="hint">Média vendida em cada dia</span></div><div class="hbars" id="bl-semana"></div></article>
         <article class="card"><div class="card-h"><h2>Trimestres</h2><span class="hint">${temPY ? `Comparado com ${PY}` : 'Faturamento de cada trimestre'}</span></div><table class="dre bl-mini"><tbody>${tri.filter((q) => q.ativo).map((q) => `<tr><th scope="row">${q.n}</th><td>${brl0(q.v)}</td>${temPY ? `<td>${dl(q.v, q.py)}</td>` : ''}</tr>`).join('')}</tbody></table></article>
         <article class="card"><div class="card-h"><h2>5 melhores dias</h2><span class="hint">Maiores entradas do ano</span></div><table class="dre bl-mini"><tbody>${topDias.map(([d, x]) => `<tr><th scope="row">${esc(cap(F_LONG.format(s2d(d))))}</th><td>${brl0(x)}</td></tr>`).join('')}</tbody></table></article>
@@ -1847,8 +1873,8 @@
         <article class="card"><div class="card-h"><h2>Despesas por tipo</h2><span class="hint">Plano de contas do CH, sem a mercadoria</span></div><div class="hbars" id="bl-planos"></div></article>
         <article class="card"><div class="card-h"><h2>Maiores pagamentos</h2><span class="hint">Por fornecedor ou credor</span></div><div class="hbars" id="bl-cred"></div></article>
         <article class="card span2"><div class="card-h"><h2>Pontualidade e ponto de equilíbrio</h2></div><div class="bl-facts">
-          <div><span class="lbl">Pago em dia</span><b>${vp ? pct(1 - vl / vp) : '—'}</b><small>do valor pago saiu até o vencimento</small></div>
-          <div><span class="lbl">Pago com atraso</span><b>${brl0(vl)}</b><small>${plural(late.length, 'conta')}${late.length ? `, atraso médio de ${NUM.format(Math.round(atrasoMedio))} dias` : ''}</small></div>
+          <div><span class="lbl">Baixado até o vencimento</span><b>${vp ? pct(1 - vl / vp) : '—'}</b><small>do valor pago, pela data de baixa no CH</small></div>
+          <div><span class="lbl">Até 5 dias depois</span><b>${vp ? pct(ate5 / vp) : '—'}</b><small>${late.length ? `atraso médio de ${NUM.format(Math.round(atrasoMedio))} dias nas ${plural(late.length, 'conta')} com atraso` : 'nenhuma conta com atraso'}</small></div>
           <div><span class="lbl">Despesas por mês</span><b>${despMes ? brl0(despMes) : '—'}</b><small>média dos meses completos</small></div>
           <div><span class="lbl">Ponto de equilíbrio</span><b>${pe ? brl0(pe) : '—'}</b><small>venda mínima por mês para cobrir as despesas</small></div>
         </div></article>

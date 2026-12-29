@@ -205,7 +205,7 @@ function classificar(all, t) {
 
 // aplica a mesma regra aos títulos já gravados (sem esperar o próximo envio da ponte)
 function reclassificar(db) {
-  const t = today(), janela = addDaysIso(t, -180);
+  const t = today(), janela = desde(db); // mesma janela que a ponte lê
   const velhos = db.prepare("DELETE FROM payables WHERE vencimento < ? AND data_pagamento IS NULL").run(janela).changes;
   const rows = db.prepare('SELECT chave, vencimento, status, data_pagamento, ativo FROM payables').all();
   const key = (r) => String(r.status ?? '∅');
@@ -329,6 +329,15 @@ function handlePush(db, b) {
   return { ok: true, count: n };
 }
 
+// desde quando a ponte deve ler o CH: da abertura da loja (primeiro lançamento de caixa) ou 180 dias, o que for mais antigo.
+// Limite de ~14 meses para trás, para o envio caber no período aceito em /api/ch/push.
+function desde(db) {
+  const t = today(), min = addDays(t, -430);
+  let d = addDays(t, -CFG.backDays);
+  try { const r = db.prepare('SELECT MIN(date) AS d FROM entries').get(); if (r && r.d && r.d < d) d = r.d; } catch { /* sem lançamentos */ }
+  return d < min ? min : d;
+}
+
 // a ponte da loja pergunta a cada minuto se há pedido de atualização (GET /api/ch/pedido)
 function pedido(db) {
   const now = Date.now(), first = !state.last_seen || now - state.last_seen > 10 * 60e3;
@@ -336,7 +345,7 @@ function pedido(db) {
   // pedido esquecido (ponte desligada por horas) não dispara sozinho depois
   if (state.requested_at && now - state.requested_at > 2 * 3600e3) state.requested_at = null;
   if (first || state.requested_at) saveState(db); // grava só quando muda algo relevante, não a cada minuto
-  return { pending: !!state.requested_at, requested_at: state.requested_at };
+  return { pending: !!state.requested_at, requested_at: state.requested_at, desde: desde(db) };
 }
 
 function start(db) {
