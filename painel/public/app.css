@@ -680,3 +680,77 @@ body:not(.is-admin) .admin-only{display:none!important}
   .range{width:100%}
   .range input{flex:1;min-width:0}
 }
+
+/* ---------- balanço do ano ---------- */
+.bl-acts{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.bl-kpis{grid-template-columns:1.5fr repeat(3,1fr)}
+.kpi.pos .val{color:var(--good)} .kpi.neg .val{color:var(--bad)}
+.bl-sec{margin-top:26px}
+.bl-pts{list-style:none;margin:0;display:grid;gap:12px}
+.bl-pts li{display:grid;grid-template-columns:14px 1fr;gap:12px;align-items:start}
+.bl-pts p{margin:0;font-size:16px;line-height:1.5}
+.bl-pts .mk{width:12px;height:12px;border-radius:50%;margin-top:6px;background:var(--bar-dim)}
+.bl-pts .is-ok .mk{background:var(--good)} .bl-pts .is-warn .mk{background:var(--y-deep)} .bl-pts .is-bad .mk{background:var(--bad)}
+.bl-cols{display:grid;grid-template-columns:repeat(12,1fr);gap:8px;align-items:end;height:240px}
+.blc{display:flex;flex-direction:column;align-items:center;height:100%;min-width:0}
+.blc .v{font:700 12px var(--body);font-variant-numeric:tabular-nums;color:var(--ink-2);white-space:nowrap;margin-bottom:4px}
+.blc .bt{position:relative;flex:1;width:100%;display:flex;align-items:flex-end;justify-content:center;gap:3px;border-bottom:1px solid #cfd2dc}
+.blc .py{width:28%;background:var(--bar-dim);min-height:0}
+.blc .f{width:48%;background:var(--bar);min-height:2px}
+.blc.top .f{background:var(--bar-hi)}
+.blc.off .v{visibility:hidden}
+.blc .n{font-size:12px;color:var(--ink-3);margin-top:6px;text-transform:capitalize}
+table.bl-tbl{min-width:760px}
+.bl-tbl td small{font-size:12px;margin-left:4px}
+.bl-tbl .pos,.bl-mini .pos,.bl-dre .pos{color:var(--good)} .bl-tbl .neg,.bl-mini .neg,.bl-dre .neg{color:var(--bad)}
+table.bl-mini{min-width:0;width:100%}
+table.bl-mini th{position:static}
+table.bl-dre{min-width:560px;width:100%}
+.bl-dre td{white-space:nowrap}
+.bl-dre td.ex{white-space:normal;text-align:left;color:var(--ink-3);font-size:13px;font-weight:400;width:55%}
+.bl-facts{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.bl-facts.one{grid-template-columns:1fr}
+.bl-facts .lbl{display:block;font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3)}
+.bl-facts b{display:block;font:900 24px/1.1 var(--display);font-variant-numeric:tabular-nums;color:var(--navy);margin:6px 0 4px}
+.bl-facts b.neg{color:var(--bad)} .bl-facts b.pos{color:var(--good)}
+.bl-facts small{color:var(--ink-2);font-size:13px}
+.bl-notes ul{margin:0;padding-left:18px;display:grid;gap:8px;color:var(--ink-2);font-size:14px}
+#bl .hb{grid-template-columns:minmax(110px,38%) 1fr auto}
+@media (max-width:860px){
+  .bl-kpis{grid-template-columns:1fr 1fr}
+  .bl-facts{grid-template-columns:1fr 1fr}
+  .bl-cols{gap:3px;height:200px}
+  .blc .v{font-size:10px;writing-mode:vertical-rl;transform:rotate(180deg)}
+}
+
+/* impressão / salvar em PDF */
+@media print{
+  @page{size:A4;margin:12mm}
+  body{background:#fff;font-size:12px}
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .side,.toast,.tip,.bl-acts .seg,#bl-print,.topbar,.mnav{display:none!important}
+  .app{display:block!important}
+  .main{padding:0!important;max-width:none!important}
+  .card,.kpi,.bl-pts li,tr{break-inside:avoid}
+  .bl-sec{break-inside:auto;margin-top:16px}
+  .sec-h{break-after:avoid}
+  .grid2{grid-template-columns:1fr 1fr}
+  .bl-kpis{grid-template-columns:1.5fr repeat(3,1fr)}
+  .dre-wrap{overflow:visible}
+  table.bl-tbl{min-width:0;width:100%;font-size:11px}
+  .bl-tbl th,.bl-tbl td{padding:5px 6px}
+  .dre tbody th{position:static}
+}
+.bl-kpis .kpi>span{display:block}
+.bl-kpis .kpi .val{font-size:clamp(20px,2vw,30px)}
+table.bl-tbl{width:100%;min-width:720px}
+.bl-tbl th,.bl-tbl td{padding:8px 8px}
+.bl-tbl thead th{white-space:normal}
+.bl-kpis .kpi .val{font-size:clamp(18px,1.55vw,26px);overflow:visible;text-overflow:clip}
+@media print{
+  .bl-kpis{grid-template-columns:1.4fr repeat(3,1fr)!important}
+  .bl-kpis .kpi{grid-column:auto!important}
+  .bl-facts{grid-template-columns:repeat(4,1fr)}
+  .bl-facts.one{grid-template-columns:1fr}
+  .blc .v{writing-mode:horizontal-tb;transform:none;font-size:9px}
+}
