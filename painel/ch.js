@@ -261,26 +261,30 @@ function ingest(db, all, from, to) {
 }
 
 // estado guardado no banco para sobreviver a reinícios (a ponte só manda dados nos horários agendados)
-let state = { running: false, last_ok: null, last_try: null, last_error: null, count: 0, source: null };
+// requested_at: alguém clicou em Atualizar e a ponte ainda não respondeu; last_seen: última vez que a ponte consultou pedidos
+let state = { running: false, last_ok: null, last_try: null, last_error: null, count: 0, source: null, requested_at: null, last_seen: null };
 function loadState(db) {
   try { const r = db.prepare("SELECT value FROM settings WHERE key = 'ch_state'").get(); if (r) state = { ...state, ...JSON.parse(r.value), running: false }; } catch { /* sem estado salvo */ }
 }
 function saveState(db) {
-  const { last_ok, last_try, last_error, count, source } = state;
+  const { last_ok, last_try, last_error, count, source, requested_at, last_seen } = state;
   db.prepare(`INSERT INTO settings (key, value) VALUES ('ch_state', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
-    .run(JSON.stringify({ last_ok, last_try, last_error, count, source }));
+    .run(JSON.stringify({ last_ok, last_try, last_error, count, source, requested_at, last_seen }));
 }
 function ok(db, n, source = 'direto') {
-  state = { ...state, last_ok: Date.now(), last_try: Date.now(), last_error: null, count: n, source };
+  state = { ...state, last_ok: Date.now(), last_try: Date.now(), last_error: null, count: n, source, requested_at: source === 'ponte' ? null : state.requested_at };
   saveState(db); console.log(`[ch] contas a pagar atualizadas (${source}): ${n} títulos`);
 }
 function fail(db, msg, source = 'direto') {
-  state = { ...state, last_try: Date.now(), last_error: String(msg).slice(0, 500), source };
+  state = { ...state, last_try: Date.now(), last_error: String(msg).slice(0, 500), source, requested_at: source === 'ponte' ? null : state.requested_at };
   saveState(db); console.warn(`[ch] falha (${source}):`, state.last_error);
 }
 
 async function sync(db) {
-  if (pushOn()) return state; // no modo ponte quem envia é a loja
+  if (pushOn()) { // no modo ponte o painel não alcança o CH: deixa um pedido que a ponte da loja busca a cada minuto
+    if (!state.requested_at) { state.requested_at = Date.now(); saveState(db); }
+    return state;
+  }
   if (!pullOn()) { state.last_error = 'Integração não configurada.'; return state; }
   if (state.running) return state;
   state.running = true; state.last_try = Date.now();
@@ -325,6 +329,16 @@ function handlePush(db, b) {
   return { ok: true, count: n };
 }
 
+// a ponte da loja pergunta a cada minuto se há pedido de atualização (GET /api/ch/pedido)
+function pedido(db) {
+  const now = Date.now(), first = !state.last_seen || now - state.last_seen > 10 * 60e3;
+  state.last_seen = now;
+  // pedido esquecido (ponte desligada por horas) não dispara sozinho depois
+  if (state.requested_at && now - state.requested_at > 2 * 3600e3) state.requested_at = null;
+  if (first || state.requested_at) saveState(db); // grava só quando muda algo relevante, não a cada minuto
+  return { pending: !!state.requested_at, requested_at: state.requested_at };
+}
+
 function start(db) {
   init(db); loadState(db);
   if (pushOn()) { console.log('[ch] modo ponte: aguardando envios do servidor da loja em /api/ch/push.'); return; }
@@ -348,7 +362,8 @@ function late() {
 const status = () => ({
   configured: configured(), mode: mode(), every_min: CFG.everyMin,
   horarios: CFG.horarios.map(hhmm), next_run: CFG.horarios.length ? nextRun() : null, late: late(),
+  ponte_online: !!state.last_seen && Date.now() - state.last_seen < 3 * 60e3,
   host: mode() === 'direto' ? new URL(CFG.url).host : null, insecure: mode() === 'direto' && CFG.url.startsWith('http://'), ...state,
 });
 
-module.exports = { start, sync, status, pushAuthorized, handlePush, readDiag };
+module.exports = { start, sync, status, pushAuthorized, handlePush, pedido, readDiag };

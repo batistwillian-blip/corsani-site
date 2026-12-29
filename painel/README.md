@@ -54,6 +54,8 @@ O CH fica na rede interna da loja. O script `public/ponte-ch.ps1` roda no servid
 3. No Easypanel, em **Ambiente**, defina `CH_PUSH_KEY` com esse valor e clique em Implantar.
 4. Rode o script de novo (PowerShell como administrador). Ele envia os títulos e cria sozinho a tarefa agendada **Corsani - Ponte CH**, todos os dias nos horários de `$Horarios` (8:30, 12:00, 15:00 e 18:00). Se o servidor estiver desligado num horário, a tarefa roda assim que ele ligar.
 
+O script também cria a tarefa **Corsani - Ponte CH (pedidos)**, que a cada minuto pergunta ao painel (`GET /api/ch/pedido`) se alguém clicou em **Atualizar do CH**. Se houver pedido, ela lê o CH e envia na hora. A tela espera a resposta e se atualiza sozinha, sem rodar nada à mão. Um pedido sem resposta em 2 horas é descartado.
+
 Para mudar os horários, edite `$Horarios` no script e rode-o de novo. No painel, defina `CH_HORARIOS` com os mesmos horários (padrão `08:30,12:00,15:00,18:00`): é por eles que a tela avisa quando um envio não chegou.
 
 O token do CH fica só no servidor da loja. A chave da ponte (64 caracteres) só permite enviar títulos; chaves erradas bloqueiam o IP por 30 min após 20 tentativas. O log fica em `C:\CorsaniPonte\ponte-ch.log`.

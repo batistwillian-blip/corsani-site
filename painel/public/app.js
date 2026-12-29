@@ -1038,8 +1038,8 @@
     renderSyncInfo();
     $('#ap-setup').hidden = AP.sync.configured; $('#ap-body').hidden = !AP.sync.configured && !AP.rows.length;
     $('#ap-sync-go').hidden = !AP.sync.configured;
-    $('#ap-sync-go').textContent = AP.sync.mode === 'ponte' ? 'Recarregar' : 'Sincronizar agora';
-    $('#ap-sync-go').title = AP.sync.mode === 'ponte' ? 'Mostra de novo o último envio da loja. Dados novos do CH só chegam quando a ponte roda no servidor da loja.' : '';
+    $('#ap-sync-go').textContent = AP.sync.mode === 'ponte' ? 'Atualizar do CH' : 'Sincronizar agora';
+    $('#ap-sync-go').title = AP.sync.mode === 'ponte' ? 'Pede à ponte da loja para ler o CH agora. Ela confere os pedidos a cada minuto.' : '';
     if ($('#ap-body').hidden) return;
     fillMvCfg();
     drawApTop(); drawMv(); drawApWeeks(); drawApCal(); drawApMonths(); drawApFlow(); drawApAging(); drawApPlan(); drawApCred(); drawApList();
@@ -1051,23 +1051,41 @@
     const ponte = s.mode === 'ponte';
     const late = !!s.late;
     const agenda = s.horarios && s.horarios.length ? `automático às ${s.horarios.join(', ')}` : `automático a cada ${s.every_min} min`;
-    el.innerHTML = s.running ? 'Sincronizando…'
+    const espera = ponte && s.requested_at ? ` · <b>pedido enviado à loja às ${new Date(s.requested_at).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })}, aguardando a ponte…</b>` : '';
+    el.innerHTML = (s.running ? 'Sincronizando…'
       : s.last_error ? `<span class="err-t">Falha na última sincronização: ${esc(s.last_error)}</span>${s.last_ok ? ` · dados de ${when(s.last_ok)}` : ''}`
       : late ? `<span class="err-t">${ponte ? 'A ponte da loja não envia' : 'O CH não responde'} desde ${when(s.last_ok)}. Confira se o servidor da loja está ligado${ponte ? ' e a tarefa agendada está ativa' : ''}.</span>`
       : s.last_ok ? `Atualizado do CH em ${when(s.last_ok)}${ponte ? ' (ponte da loja)' : ''} · ${NUM.format(s.count)} títulos · ${agenda}`
-      : ponte ? 'Modo ponte ligado. Aguardando o primeiro envio do servidor da loja…' : 'Aguardando a primeira sincronização…';
+      : ponte ? 'Modo ponte ligado. Aguardando o primeiro envio do servidor da loja…' : 'Aguardando a primeira sincronização…') + espera;
+  }
+  // modo ponte: o painel deixa um pedido; a ponte da loja confere a cada minuto, lê o CH e envia.
+  // A tela espera a resposta (até 3 min) e se atualiza sozinha.
+  async function esperaPonte(t0) {
+    const fim = Date.now() + 180e3;
+    while (Date.now() < fim) {
+      await new Promise((r) => setTimeout(r, 5000));
+      const { sync } = await api('GET', '/api/pagar/status');
+      AP.sync = sync; renderSyncInfo();
+      if (!sync.requested_at && (sync.last_try || 0) >= t0) return sync;
+    }
+    return null;
   }
   $('#ap-sync-go').addEventListener('click', async (e) => {
     const b = e.currentTarget; b.disabled = true;
     try {
       if (AP.sync.mode !== 'ponte') { $('#ap-sync').textContent = 'Sincronizando com o CH…'; await api('POST', '/api/pagar/sync'); toast('Contas a pagar atualizadas.'); }
-      else { $('#ap-sync').textContent = 'Recarregando…'; }
-      await renderPagar();
-      if (AP.sync.mode === 'ponte') {
-        const w = AP.sync.last_ok ? new Date(AP.sync.last_ok).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }) : null;
-        toast(w ? `Tela recarregada com o último envio da loja (${w}). O portal não alcança o CH: para trazer dados novos agora, rode a ponte no servidor da loja.`
-          : 'Ainda não chegou nenhum envio da ponte da loja.');
+      else {
+        const { sync } = await api('POST', '/api/pagar/sync');
+        AP.sync = sync; renderSyncInfo();
+        const t0 = sync.requested_at || Date.now();
+        if (!sync.ponte_online) toast('Pedido guardado. A ponte da loja não deu sinal nos últimos minutos: confira se o servidor da loja está ligado. Se a ponte ainda for a versão antiga, rode o script novo uma vez lá.');
+        else toast('Pedido enviado à loja. Em até 1 minuto a ponte lê o CH e a tela se atualiza sozinha.');
+        const r = await esperaPonte(t0);
+        if (!r) toast('A loja ainda não respondeu. O pedido continua guardado e a tela mostra os dados novos quando chegarem.');
+        else if (r.last_error) toast(r.last_error);
+        else toast(`Contas a pagar atualizadas: ${NUM.format(r.count)} títulos.`);
       }
+      await renderPagar();
       if ($('#ap-diag').open) $('#ap-diag').dispatchEvent(new Event('toggle'));
     } catch (x) { toast(x.message); renderPagar().catch(() => {}); }
     finally { b.disabled = false; }

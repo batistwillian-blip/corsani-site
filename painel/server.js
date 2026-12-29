@@ -222,8 +222,8 @@ async function api(req, res, url) {
   const p = url.pathname; const m = req.method;
 
   // ponte da loja: o script no servidor da Corsani envia os títulos do CH (autenticado por chave, sem sessão)
-  if (p === '/api/ch/push') {
-    if (m !== 'POST') return fail(res, 405, 'Método não permitido.');
+  if (p === '/api/ch/push' || p === '/api/ch/pedido') {
+    if (m !== (p === '/api/ch/push' ? 'POST' : 'GET')) return fail(res, 405, 'Método não permitido.');
     const ipKey = 'ponte:' + clientIp(req);
     const wait = lockedFor(ipKey);
     if (wait) return fail(res, 429, `Muitas tentativas com chave errada. Tente de novo em ${mins(wait)}.`);
@@ -232,6 +232,7 @@ async function api(req, res, url) {
       return fail(res, 401, 'Chave da ponte inválida ou modo ponte desligado (CH_PUSH_KEY).');
     }
     clearGuard(ipKey);
+    if (p === '/api/ch/pedido') return send(res, 200, ch.pedido(db));
     const r = ch.handlePush(db, await readJson(req, 30 * 1024 * 1024));
     return r.error ? fail(res, 400, r.error) : send(res, 200, r);
   }
@@ -387,9 +388,14 @@ async function api(req, res, url) {
     if (!admin) return fail(res, 403, 'Acesso restrito.');
     return send(res, 200, { diag: ch.readDiag(db) });
   }
+  if (p === '/api/pagar/status' && m === 'GET') {
+    if (!admin) return fail(res, 403, 'Acesso restrito.');
+    return send(res, 200, { sync: ch.status() });
+  }
   if (p === '/api/pagar/sync' && m === 'POST') {
     if (!admin) return fail(res, 403, 'Acesso restrito.');
     const st = await ch.sync(db);
+    if (ch.status().mode === 'ponte') return send(res, 200, { sync: ch.status() });
     return st.last_error ? fail(res, 502, st.last_error) : send(res, 200, { sync: ch.status() });
   }
 

@@ -12,9 +12,13 @@
 #        powershell -ExecutionPolicy Bypass -File C:\CorsaniPonte\ponte-ch.ps1
 #      Na primeira vez ele cria a chave da ponte e mostra o que colar
 #      no Easypanel (CH_PUSH_KEY). Depois de Implantar, rode de novo.
-#   4. Na segunda vez ele envia os titulos e cria sozinho a tarefa
-#      agendada do Windows nos horarios abaixo ($Horarios).
+#   4. Na segunda vez ele envia os titulos e cria sozinho as tarefas
+#      agendadas do Windows: uma nos horarios abaixo ($Horarios) e outra
+#      que confere a cada minuto se alguem clicou em "Atualizar do CH"
+#      no painel (so le o CH quando houver pedido).
 # =====================================================================
+
+param([switch]$Pedido)   # usado pela tarefa de pedidos (a cada minuto)
 
 # ---------------- CONFIGURACAO ----------------
 $ChToken   = 'COLE_AQUI_O_TOKEN_DO_INTEGRADOR_BI'   # CHServer > Configuracoes > Integrador BI
@@ -70,6 +74,27 @@ function Enviar($json) {
         -Headers @{ Authorization = "Bearer $Chave" } -ContentType 'application/json; charset=utf-8' -Body $Utf8.GetBytes($json)
   return $Utf8.GetString($r.RawContentStream.ToArray())
 }
+# tarefa que confere a cada minuto se o painel pediu atualizacao (botao "Atualizar do CH")
+function AgendarPedidos {
+  $nome = 'Corsani - Ponte CH (pedidos)'
+  if (Get-ScheduledTask -TaskName $nome -ErrorAction SilentlyContinue) { return }
+  try {
+    $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $Script + '" -Pedido')
+    # todo dia a 00:00, repetindo a cada 1 minuto ate 23:59
+    $gat = New-ScheduledTaskTrigger -Daily -At '00:00'
+    $gat.Repetition = (New-ScheduledTaskTrigger -Once -At '00:00' -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)).Repetition
+    $conf = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+    $quem = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $nome -Trigger $gat -Action $acao -Settings $conf -Principal $quem -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskName $nome -ErrorAction SilentlyContinue
+    Log ('Tarefa agendada "' + $nome + '" criada: confere pedidos do painel a cada minuto.')
+    Write-Host (' OK! O botao "Atualizar do CH" do painel passa a funcionar sozinho.') -ForegroundColor Green
+  } catch {
+    Log ('ERRO AO AGENDAR PEDIDOS: ' + $_.Exception.Message)
+    Write-Host ' Nao consegui criar a tarefa de pedidos. Rode o PowerShell como administrador.' -ForegroundColor Red
+  }
+}
+
 # cria (ou acerta) a tarefa agendada com os horarios da configuracao
 function Agendar {
   $nome  = 'Corsani - Ponte CH'
@@ -108,8 +133,19 @@ function MsgDoErro($e) {
   return $m
 }
 
-# a tarefa e criada (ou conferida) em toda execucao, antes de ler o CH
-Agendar
+if ($Pedido) {
+  # chamada da tarefa de pedidos: so segue para ler o CH se alguem pediu no painel
+  try {
+    $r = Invoke-WebRequest -Uri ($PainelUrl.TrimEnd('/') + '/api/ch/pedido') -UseBasicParsing -TimeoutSec 30 -Headers @{ Authorization = "Bearer $Chave" }
+    $p = $Utf8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+  } catch { exit 0 }   # painel fora do ar ou sem internet: tenta de novo no proximo minuto
+  if (-not $p.pending) { exit 0 }
+  Log 'Pedido de atualizacao feito no painel.'
+} else {
+  # as tarefas sao criadas (ou conferidas) em toda execucao normal, antes de ler o CH
+  Agendar
+  AgendarPedidos
+}
 
 try {
   if ($ChToken -like 'COLE_AQUI*') { throw 'Preencha o token do Integrador BI no topo do script (ChToken).' }
