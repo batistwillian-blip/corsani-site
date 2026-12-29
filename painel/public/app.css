@@ -754,3 +754,12 @@ table.bl-tbl{width:100%;min-width:720px}
   .bl-facts.one{grid-template-columns:1fr}
   .blc .v{writing-mode:horizontal-tb;transform:none;font-size:9px}
 }
+.bl-cols.es .f{width:38%}
+.blc .s{width:38%;background:var(--bad);min-height:2px}
+.blc .v .pos{color:var(--good)} .blc .v .neg{color:var(--bad)}
+.lg{display:inline-block;width:10px;height:10px;margin:0 5px 0 12px;vertical-align:-1px}
+.lg.f{background:var(--bar)} .lg.s{background:var(--bad)}
+.bl-conf{margin-top:14px;display:grid;gap:8px;font-size:14px}
+.bl-conf p{margin:0}
+.bl-conf .btn{justify-self:start}
+@media print{#bl-csv{display:none}}

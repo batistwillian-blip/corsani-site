@@ -1747,6 +1747,8 @@
     if (metasM.length) pt(batidas.length >= metasM.length / 2 ? 'ok' : 'warn', `A meta de faturamento foi batida em <b>${batidas.length} de ${metasM.length}</b> ${metasM.length === 1 ? 'mês' : 'meses'} com meta definida.`);
     if (cov.length) {
       pt('info', `De ${covTxt} (período com dados do CH), a empresa pagou <b>${brl0(T.pago)}</b> em contas: ${pct(T.merc / (T.pago || 1))} em mercadoria e ${pct(T.desp / (T.pago || 1))} em despesas.`);
+      const saiu = T.pago + T.extra, sobra = T.fat - saiu;
+      pt(sobra >= 0 ? 'ok' : 'bad', `<b>Entrou × saiu</b> de ${covTxt}: entraram <b>${brl0(T.fat)}</b> e saíram <b>${brl0(saiu)}</b>. ${sobra >= 0 ? 'Sobraram' : 'Faltaram'} <b>${brl0(Math.abs(sobra))}</b>: para cada R$ 100 que entraram, saíram ${brl(Math.round(saiu / (T.fat || 1) * 10000))}.`);
       pt(T.res >= 0 ? (T.res / (T.fat || 1) >= 0.05 ? 'ok' : 'warn') : 'bad', `Nesse período, o resultado estimado foi <b>${T.res < 0 ? 'prejuízo' : 'lucro'} de ${brl0(Math.abs(T.res))}</b>, ou ${pct(Math.abs(T.res) / (T.fat || 1))} do faturamento.`);
       if (pe && fatCovMes) pt(fatCovMes >= pe ? 'ok' : 'bad', `Para cobrir as despesas, a loja precisa vender pelo menos <b>${brl0(pe)} por mês</b> (ponto de equilíbrio). Vendeu em média ${brl0(fatCovMes)}: ${fatCovMes >= pe ? `uma folga de ${brl0(fatCovMes - pe)}` : `faltaram ${brl0(pe - fatCovMes)}`} por mês.`);
       if (vp) pt(1 - vl / vp >= 0.9 ? 'ok' : 1 - vl / vp >= 0.75 ? 'warn' : 'bad', `<b>${pct(1 - vl / vp)}</b> do valor pago saiu até o vencimento${late.length ? `; as contas pagas com atraso atrasaram em média ${NUM.format(Math.round(atrasoMedio))} dias` : ''}.`);
@@ -1766,6 +1768,42 @@
     const linhas = mon.filter((m) => m.ativo).map((m) => `<tr><th scope="row">${mNome(m)}${m.abertura ? ` <small>(abriu dia ${+ys.slice(8)})</small>` : m.parcial ? ' <small>(parcial)</small>' : ''}</th><td>${v(m.fat)}</td>${temPY ? `<td>${dl(m.fat, m.fatPY)}</td>` : ''}<td>${m.dias || '—'}</td><td>${m.dias ? brl0(m.fat / m.dias) : '—'}</td>${temMeta ? `<td>${m.meta ? `${brl0(m.meta)} <small class="${m.fat >= m.meta ? 'pos' : 'neg'}">${pct(m.fat / m.meta)}</small>` : '—'}</td>` : ''}<td>${m.cov ? brl0(m.pago) : v(null)}</td><td>${sg(m.caixa)}</td><td>${sg(m.res)}</td></tr>`).join('');
     const totRow = `<tr class="res"><th scope="row">Total do ano</th><td>${brl0(fatY)}</td>${temPY ? `<td>${dl(fatY, fatPY)}</td>` : ''}<td>${NUM.format(dias)}</td><td>${brl0(fatY / (dias || 1))}</td>${temMeta ? '<td></td>' : ''}<td>${cov.length ? brl0(T.pago) : v(null)}</td><td>${cov.length ? sg(T.caixa) : v(null)}</td><td>${cov.length ? sg(T.res) : v(null)}</td></tr>`;
 
+    // entrou × saiu: só os meses com dados do CH, sem nenhuma estimativa
+    let acum = 0;
+    const esRows = cov.map((m) => { const saiu = m.pago + extra, sob = m.fat - saiu; acum += sob; return `<tr><th scope="row">${mNome(m)}${m.parcial ? ' <small>(parcial)</small>' : ''}</th><td>${brl0(m.fat)}</td><td>${brl0(m.merc)}</td><td>${brl0(m.desp)}</td>${extra ? `<td>${brl0(extra)}</td>` : ''}<td><b>${brl0(saiu)}</b></td><td>${sg(sob)}</td><td>${sg(acum)}</td></tr>`; }).join('');
+    const esMax = Math.max(1, ...cov.map((m) => Math.max(m.fat, m.pago + extra)));
+    const esCols = cov.map((m) => `<div class="blc"><span class="v">${sg(m.fat - m.pago - extra).replace('R$ ', '')}</span><span class="bt"><span class="f" data-h="${(m.fat / esMax) * 100}" title="Entrou ${brl0(m.fat)}"></span><span class="s" data-h="${((m.pago + extra) / esMax) * 100}" title="Saiu ${brl0(m.pago + extra)}"></span></span><span class="n">${esc(cap(monShort(m.k)))}${m.parcial ? '*' : ''}</span></div>`).join('');
+    const entrouSaiu = `<div class="grid2">
+      <article class="card span2"><div class="card-h"><h2>Mês a mês</h2><span class="hint"><i class="lg f"></i>Entrou (vendas) <i class="lg s"></i>Saiu (contas pagas) · número em cima: sobrou ou faltou</span></div><div class="bl-cols es">${esCols}</div></article>
+      <article class="card span2"><div class="dre-wrap"><table class="dre bl-tbl"><thead><tr><th></th><th>Entrou<small>vendas lançadas</small></th><th>Saiu: mercadoria<small>fornecedores</small></th><th>Saiu: despesas<small>demais contas do CH</small></th>${extra ? '<th>Saiu: fora do CH<small>informado no painel</small></th>' : ''}<th>Total que saiu</th><th>Sobrou / faltou</th><th>Acumulado</th></tr></thead><tbody>${esRows}
+        <tr class="res"><th scope="row">Total</th><td>${brl0(T.fat)}</td><td>${brl0(T.merc)}</td><td>${brl0(T.desp)}</td>${extra ? `<td>${brl0(T.extra)}</td>` : ''}<td>${brl0(T.pago + T.extra)}</td><td>${sg(T.caixa)}</td><td></td></tr></tbody></table></div>
+      <p class="muted">Entrou = entradas de caixa lançadas no painel. Saiu = títulos pagos no CH pela data de pagamento${extra ? ', mais as despesas fora do CH informadas' : ''}. Não usa markup nem estimativa: é o dinheiro que entrou e o que foi pago. Compras de estoque, investimentos da abertura e parcelas de empréstimo entram como saída, porque foi dinheiro que saiu.</p></article>
+    </div>`;
+
+    // conferência: o que foi contado como pago e o que ficou de fora, para bater com o relatório de contas pagas do CH
+    const todos = ap.rows;
+    const confRows = cov.map((m) => {
+      const a = m.k, b = m.b;
+      const naoPagos = todos.filter((r) => !r.data_pagamento && r.vencimento >= a && r.vencimento <= b);
+      const baix = naoPagos.filter((r) => r.ativo && r.situacao === 'baixado'), inat = todos.filter((r) => !r.ativo && r.vencimento >= a && r.vencimento <= b);
+      return `<tr><th scope="row">${mNome(m)}${m.parcial ? ' <small>(parcial)</small>' : ''}</th><td>${NUM.format(m.paid.length)}</td><td><b>${brl(m.pago)}</b></td><td>${baix.length ? `${NUM.format(baix.length)} · ${brl0(apSum(baix))}` : '—'}</td><td>${inat.length ? `${NUM.format(inat.length)} · ${brl0(apSum(inat))}` : '—'}</td></tr>`;
+    }).join('');
+    BAL.csv = () => {
+      const linhas = [['data_pagamento', 'vencimento', 'documento', 'parcela', 'descricao', 'plano_de_contas', 'tipo', 'valor'].join(';')];
+      for (const r of [...paidY].sort((x, y) => x.data_pagamento.localeCompare(y.data_pagamento) || x.chave - y.chave)) {
+        const q = (x) => (/[;"\n]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : String(x ?? ''));
+        linhas.push([fmtDate(r.data_pagamento), fmtDate(r.vencimento), q(r.documento), r.parcela && r.totparc ? `${r.parcela}/${r.totparc}` : '', q(r.descricao), q(planoKey(r)), isMerc(r) ? 'mercadoria' : 'despesa', (r.valor_cents / 100).toFixed(2).replace('.', ',')].join(';'));
+      }
+      const blob = new Blob(['\ufeff' + linhas.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+      const el = document.createElement('a'); el.href = URL.createObjectURL(blob); el.download = `corsani-contas-pagas-${cov[0].k.slice(0, 7)}-a-${cov.at(-1).k.slice(0, 7)}.csv`;
+      document.body.append(el); el.click(); setTimeout(() => { URL.revokeObjectURL(el.href); el.remove(); }, 1000);
+    };
+    const conferencia = `<div class="card"><div class="dre-wrap"><table class="dre bl-tbl"><thead><tr><th></th><th>Títulos pagos<small>contados</small></th><th>Valor pago<small>contado no balanço</small></th><th>Baixados sem pagamento<small>não contados</small></th><th>Inativos / cancelados<small>não contados</small></th></tr></thead><tbody>${confRows}
+      <tr class="res"><th scope="row">Total</th><td>${NUM.format(paidY.length)}</td><td>${brl(T.pago)}</td><td></td><td></td></tr></tbody></table></div>
+      <div class="bl-conf"><button type="button" class="btn btn-ghost btn-sm" id="bl-csv">Baixar lista dos títulos pagos (CSV)</button>
+      <p><b>Como conferir:</b> no CH, tire o relatório de <b>contas pagas por data de pagamento</b> de cada mês. A quantidade de títulos e o valor devem bater com esta tabela. Se não baterem, abra o CSV no Excel e compare título por título. A diferença mostra o que a leitura está perdendo ou contando a mais.</p>
+      <p class="muted">Regras da leitura: conta o título com data de pagamento no mês, pelo <b>valor do título</b> (se houve juros ou desconto no pagamento, o valor pago real difere). Não conta título baixado sem pagamento (agrupado ou renegociado no CH), nem título inativo ou cancelado. Lê só a empresa configurada na ponte da loja: se a Corsani tiver mais de uma empresa ou filial no CH, as outras não entram. ${v0 ? `O CH tem títulos com vencimento a partir de ${fmtDate(v0)}: um título que venceu antes disso e foi pago depois não aparece.` : ''}</p></div></div>`;
+
     const dreL = (cls, lbl, val, expl) => `<tr class="${cls}"><th scope="row">${lbl}</th><td>${val}</td><td class="ex">${expl}</td></tr>`;
     const dre = cov.length ? `<table class="dre bl-dre"><tbody>
       ${dreL('main', 'Faturamento', brl0(T.fat), 'Tudo o que entrou no caixa da loja.')}
@@ -1783,12 +1821,14 @@
     box.innerHTML = `
       <div class="kpis bl-kpis">
         ${kpi(`Faturamento ${Y}`, brl0(fatY), temPY ? deltaHtml(fatY, fatPY, String(PY)) : abriu ? `desde a abertura, em ${fmtDate(abertura)}` : `${NUM.format(dias)} dias de venda`, 'hero')}
-        ${kpi(cheios.length && cheios.length < act.length ? 'Média por mês completo' : 'Média por mês', brl0(mediaMes), `${brl0(fatY / (dias || 1))} por dia de venda`)}
-        ${kpi('Contas pagas', cov.length ? brl0(T.pago) : '—', cov.length ? `de ${covTxt}` : 'sem dados do CH')}
+        ${kpi('Contas pagas', cov.length ? brl0(T.pago + T.extra) : '—', cov.length ? `de ${covTxt}` : 'sem dados do CH')}
+        ${kpi('Entrou − saiu', cov.length ? `${T.caixa < 0 ? '− ' : '+ '}${brl0(Math.abs(T.caixa))}` : '—', cov.length ? `de ${covTxt} · sem estimativa` : 'sem dados do CH', cov.length ? (T.caixa < 0 ? 'neg' : 'pos') : '')}
         ${kpi('Resultado estimado', cov.length ? `${T.res < 0 ? '− ' : ''}${brl0(Math.abs(T.res))}` : '—', cov.length ? `margem de ${pct(T.res / (T.fat || 1))}` : 'sem dados do CH', cov.length ? (T.res < 0 ? 'neg' : 'pos') : '')}
       </div>
 
       ${sec('Em poucas palavras', 'Verde: bom · amarelo: atenção · vermelho: precisa de ação', `<ul class="bl-pts card">${pts.join('')}</ul>`)}
+
+      ${cov.length ? sec('Entrou × saiu', `De ${covTxt} · números reais, sem estimativa`, entrouSaiu) : ''}
 
       ${sec('Faturamento mês a mês', `${temPY ? `Barra azul: ${Y} · barra clara: ${PY}` : `Faturamento de cada mês`}${mon.some((m) => m.parcial) ? ' · * mês incompleto (abertura ou em andamento)' : ''}`, `<div class="card"><div class="bl-cols">${cols}</div></div>`)}
 
@@ -1823,6 +1863,8 @@
         <article class="card"><div class="card-h"><h2>Compromissos de ${Y + 1}</h2><span class="hint">Por mês de vencimento</span></div><div class="hbars" id="bl-prox"></div></article>
       </div>`) : ''}
 
+      ${cov.length ? sec('Conferência dos pagamentos', 'Para bater com o relatório do CH antes de apresentar', conferencia) : ''}
+
       ${sec('Como os números foram calculados', '', `<div class="card bl-notes"><ul>
         <li><b>Faturamento</b> é a soma das entradas de caixa lançadas no painel, por dia e por forma de pagamento.${abriu ? ` A loja abriu em ${fmtDate(abertura)} (primeiro lançamento); antes disso não há movimento.` : ''}${temPY ? '' : ' Não há comparação com o ano anterior porque não existem dados dele.'}</li>
         <li><b>Média por mês</b>${cheios.length && cheios.length < act.length ? ' considera só os meses completos: o mês de abertura e o mês em andamento ficam de fora para não puxar a média para baixo.' : ' considera os meses com movimento.'}</li>
@@ -1833,7 +1875,9 @@
       </ul></div>`)}`;
 
     for (const el of $$('[data-h]', box)) el.style.height = el.dataset.h + '%';
-    $('.bl-cols', box).style.gridTemplateColumns = `repeat(${mon.length}, 1fr)`;
+    $('.bl-cols:not(.es)', box).style.gridTemplateColumns = `repeat(${mon.length}, 1fr)`;
+    const csvB = $('#bl-csv', box); if (csvB) csvB.onclick = () => BAL.csv();
+    const esEl = $('.bl-cols.es', box); if (esEl) esEl.style.gridTemplateColumns = `repeat(${cov.length}, 1fr)`;
     const bars = (id, list, fmt, total) => { const el = $('#' + id, box); if (!el) return; list.forEach((x, i) => { x.top = i === 0 && list.length > 1; x.tip = `<small>${esc(x.n)}</small><b>${brl(x.v)}</b>${total ? `<small>${pct(x.v / total)} do total</small>` : ''}`; }); hbars(el, list, fmt); };
     bars('bl-formas', formas, (x) => `${brl0(x.v)}<small>${pct(x.v / fatY)}</small>`, fatY);
     bars('bl-semana', semana.map((x) => ({ ...x })), (x) => brl0(x.v));
